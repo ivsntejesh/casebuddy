@@ -68,21 +68,18 @@ export class FeedbackService {
     return { totalRequests: 0, remainingToday: DAILY_LIMIT, lastRequestDate: null };
   }
 
-  // Generate (or fetch existing) AI feedback for the user's answer.
-  // Extra parameters are kept for existing callers; the server reads everything by answerId.
-  async generateFeedback(
-    answerId: string,
-    _userId?: string,
-    _userEmail?: string | null,
-    _questionId?: string,
-    _questionTitle?: string,
-    _questionDescription?: string,
-    _userAnswer?: string
-  ): Promise<AIFeedback> {
-    const data = await authedFetch<{ feedback: AIFeedback }>('/api/ai/feedback', {
-      body: { answerId },
-    });
-    return data.feedback;
+  // Generate AI feedback for the user's answer (or repair incomplete feedback for free).
+  // The server reads the answer and question itself; only the id is sent.
+  async generateFeedback(answerId: string): Promise<{
+    feedback: AIFeedback;
+    remaining: number | null; // null when the request wasn't charged
+    regenerated: boolean;
+  }> {
+    const data = await authedFetch<{ feedback: AIFeedback; remaining?: number | null; regenerated?: boolean }>(
+      '/api/ai/feedback',
+      { body: { answerId } }
+    );
+    return { feedback: data.feedback, remaining: data.remaining ?? null, regenerated: !!data.regenerated };
   }
 
   // Get all feedback for a user

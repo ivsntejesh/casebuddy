@@ -26,6 +26,24 @@ function extractBulletPoints(text: string): string[] {
     .filter((line) => line.length > 0 && !SECTION_HEADING.test(line));
 }
 
+const BUCKETS: (keyof ParsedFeedback)[] = ['strengths', 'improvements', 'missing', 'frameworks'];
+
+/**
+ * Returns the four buckets for a stored feedback doc, re-parsing the raw text for
+ * older docs whose buckets were never filled in properly.
+ */
+export function normalizeFeedback(feedback: ParsedFeedback & { content?: string }): ParsedFeedback {
+  const stored = BUCKETS.every((k) => (feedback[k]?.length ?? 0) > 0 && feedback[k]![0] !== 'STRENGTHS');
+  if (stored || !feedback.content) return feedback;
+  return { ...feedback, ...parseFeedbackContent(feedback.content) };
+}
+
+/** True when all four buckets have at least one point. */
+export function isFeedbackComplete(feedback: ParsedFeedback & { content?: string }): boolean {
+  const normalized = normalizeFeedback(feedback);
+  return BUCKETS.every((k) => (normalized[k]?.length ?? 0) > 0);
+}
+
 export function parseFeedbackContent(content: string): ParsedFeedback {
   const result: ParsedFeedback = {};
 
