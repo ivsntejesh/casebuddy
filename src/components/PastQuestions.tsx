@@ -13,11 +13,10 @@ import {
   updateDoc,
   arrayUnion,
   arrayRemove,
-  addDoc,
-  serverTimestamp
+  increment
 } from 'firebase/firestore';
 import { Question, Answer } from '../types';
-import { geminiService } from '../lib/gemini';
+import { authedFetch } from '../lib/apiClient';
 import AIFeedbackModal from './AIFeedbackModal';
 import { 
   Calendar, 
@@ -136,17 +135,11 @@ export default function PastQuestions() {
 
       const newUpvotes = isCurrentlyUpvoted ? currentUpvotes - 1 : currentUpvotes + 1;
       
-      if (isCurrentlyUpvoted) {
-        await updateDoc(answerRef, {
-          upvotedBy: arrayRemove(user.uid),
-          upvotes: newUpvotes
-        });
-      } else {
-        await updateDoc(answerRef, {
-          upvotedBy: arrayUnion(user.uid),
-          upvotes: newUpvotes
-        });
-      }
+      // Atomic +/-1 so concurrent votes don't overwrite each other.
+      await updateDoc(answerRef, {
+        upvotedBy: isCurrentlyUpvoted ? arrayRemove(user.uid) : arrayUnion(user.uid),
+        upvotes: increment(isCurrentlyUpvoted ? -1 : 1)
+      });
 
       setQuestions(prevQuestions =>
         prevQuestions.map(question => ({
@@ -209,34 +202,10 @@ export default function PastQuestions() {
     );
 
     try {
-      const aiResponse = await geminiService.generateCaseStudyResponse(
-        question.title,
-        question.description,
-        question.type,
-        question.difficulty
-      );
-
-      const aiAnswerRef = await addDoc(collection(db, 'answers'), {
-        questionId: question.id,
-        userId: 'ai-assistant',
-        userDisplayName: 'AI Assistant',
-        content: aiResponse.content,
-        upvotes: 0,
-        upvotedBy: [],
-        createdAt: serverTimestamp(),
-        isAIGenerated: true
+      // Generated and saved server-side (admin-only route).
+      const { answer: aiAnswer } = await authedFetch<{ answer: Answer }>('/api/ai/case-analysis', {
+        body: { questionId: question.id }
       });
-
-      const aiAnswer: Answer = {
-        id: aiAnswerRef.id,
-        questionId: question.id,
-        userId: 'ai-assistant',
-        userDisplayName: 'AI Assistant',
-        content: aiResponse.content,
-        upvotes: 0,
-        upvotedBy: [],
-        createdAt: new Date()
-      };
 
       setQuestions(prev => 
         prev.map((q, index) => 

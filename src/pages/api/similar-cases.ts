@@ -1,50 +1,44 @@
-// pages/api/similar-cases.ts
+// POST /api/similar-cases  { questionId, topK? }   (signed-in users)
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { Pinecone } from '@pinecone-database/pinecone';
 import OpenAI from 'openai';
+import { adminDb } from '../../lib/server/firebaseAdmin';
+import { requireMethod, requireUser, sendError, HttpError } from '../../lib/server/apiAuth';
 
-const pinecone = new Pinecone({
-  apiKey: process.env.PINECONE_API_KEY!, // Server-side only
-});
-
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY!,
-});
+const pinecone = new Pinecone({ apiKey: process.env.PINECONE_API_KEY! });
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY! });
 
 const INDEX_NAME = 'casebuddy-cases';
+const MAX_TOP_K = 10;
 
-export default async function handler(
-  req: NextApiRequest,
-  res: NextApiResponse
-) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
-
-  const { questionId, title, description, topK = 5 } = req.body;
-
-  if (!questionId || !title || !description) {
-    return res.status(400).json({ error: 'Missing required fields' });
-  }
-
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
-    // Generate embedding
-    const textToEmbed = `${title}\n\n${description}`;
-    const embeddingResponse = await openai.embeddings.create({
-      model: 'text-embedding-3-small',
-      input: textToEmbed,
-    });
-    const queryEmbedding = embeddingResponse.data[0].embedding;
+    requireMethod(req, 'POST');
+    await requireUser(req);
 
-    // Query Pinecone
+    const { questionId } = req.body ?? {};
+    if (!questionId || typeof questionId !== 'string') throw new HttpError(400, 'questionId is required');
+    const topK = Math.min(Math.max(Number(req.body.topK) || 5, 1), MAX_TOP_K);
+
     const index = pinecone.Index(INDEX_NAME);
-    const queryResponse = await index.query({
-      vector: queryEmbedding,
-      topK: topK + 1,
-      includeMetadata: true,
-    });
 
-    // Filter and format results
+    // Reuse the stored vector when the case is already indexed (no OpenAI call needed).
+    const fetched = await index.fetch([questionId]).catch(() => null);
+    let vector: number[] | undefined = fetched?.records?.[questionId]?.values;
+
+    if (!vector) {
+      const snap = await adminDb().collection('questions').doc(questionId).get();
+      if (!snap.exists) throw new HttpError(404, 'Question not found');
+      const { title, description } = snap.data()!;
+      const embedding = await openai.embeddings.create({
+        model: 'text-embedding-3-small',
+        input: `${title}\n\n${description}`,
+      });
+      vector = embedding.data[0].embedding;
+    }
+
+    const queryResponse = await index.query({ vector, topK: topK + 1, includeMetadata: true });
+
     const similarCases = queryResponse.matches
       .filter((match: any) => match.id !== questionId)
       .slice(0, topK)
@@ -61,7 +55,6 @@ export default async function handler(
 
     return res.status(200).json({ similarCases });
   } catch (error) {
-    console.error('Error finding similar cases:', error);
-    return res.status(500).json({ error: 'Failed to find similar cases' });
+    return sendError(res, error);
   }
 }

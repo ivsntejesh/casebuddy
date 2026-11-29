@@ -1,5 +1,5 @@
-// src/lib/vectordb.ts - Updated secure version
-//import { Pinecone } from '@pinecone-database/pinecone';
+// src/lib/vectordb.ts - client wrapper around the authenticated vector DB API routes
+import { authedFetch } from './apiClient';
 
 export interface SimilarCase {
   questionId: string;
@@ -14,34 +14,19 @@ export interface SimilarCase {
 
 export class VectorDBService {
   /**
-   * Find similar cases using API route (secure)
+   * Find similar cases. The server looks the case up by ID, so title and
+   * description are kept in the signature only for existing callers.
    */
   async findSimilarCases(
     questionId: string,
-    title: string,
-    description: string,
+    _title: string,
+    _description: string,
     topK: number = 5
   ): Promise<SimilarCase[]> {
     try {
-      const response = await fetch('/api/similar-cases', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          questionId,
-          title,
-          description,
-          topK,
-        }),
+      const data = await authedFetch<{ similarCases: SimilarCase[] }>('/api/similar-cases', {
+        body: { questionId, topK },
       });
-
-      if (!response.ok) {
-        throw new Error(`API error: ${response.status}`);
-      }
-
-      const data = await response.json();
-      console.log(`✅ Found ${data.similarCases.length} similar cases`);
       return data.similarCases;
     } catch (error) {
       console.error('Error finding similar cases:', error);
@@ -50,53 +35,26 @@ export class VectorDBService {
   }
 
   /**
-   * Index a case (admin only - use API route)
+   * Index a case (admin only). The server reads the case from Firestore by ID.
    */
   async indexCase(
     questionId: string,
     title: string,
-    description: string,
-    type: 'consulting' | 'product',
-    difficulty: 'easy' | 'medium' | 'hard',
-    metadata?: Record<string, any>
+    _description?: string,
+    _type?: 'consulting' | 'product',
+    _difficulty?: 'easy' | 'medium' | 'hard'
   ): Promise<void> {
-    try {
-      const response = await fetch('/api/index-case', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          questionId,
-          title,
-          description,
-          type,
-          difficulty,
-          metadata,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Failed to index case: ${response.status}`);
-      }
-
-      console.log(`✅ Indexed case: ${title}`);
-    } catch (error) {
-      console.error('Error indexing case:', error);
-      throw error;
-    }
+    await authedFetch('/api/index-case', { body: { questionId } });
+    console.log(`✅ Indexed case: ${title}`);
   }
 
   /**
-   * Health check for vector DB
+   * Health check for vector DB (admin only)
    */
   async healthCheck(): Promise<boolean> {
     try {
-      const response = await fetch('/api/vectordb-health', {
-        method: 'GET',
-      });
-
-      return response.ok;
+      await authedFetch('/api/vectordb-health', { method: 'GET' });
+      return true;
     } catch (error) {
       console.error('❌ Pinecone health check failed:', error);
       return false;

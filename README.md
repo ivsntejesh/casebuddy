@@ -1,36 +1,45 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# CaseBuddy
 
-## Getting Started
+Daily case-interview practice for MBA students. One case is active each day; students submit
+solutions, upvote each other, get AI feedback on their answer, and get "similar case" suggestions.
 
-First, run the development server:
+**Stack:** Next.js 14 (Pages Router) · Firebase Auth (Google) + Firestore · Gemini · OpenAI embeddings + Pinecone
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+## Setup
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+1. `npm install`
+2. Copy `.env.example` to `.env.local` and fill in every value (see comments in the file).
+3. Deploy the Firestore security rules (required — the browser talks to Firestore directly):
+   ```bash
+   firebase deploy --only firestore:rules --project <your-project-id>
+   ```
+4. `npm run dev` and open http://localhost:3000
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Architecture & security model
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Concern | Where it runs |
+|---|---|
+| Sign-in | Firebase Auth (Google popup) in the browser |
+| Reading cases/answers, posting answers, upvoting | Browser → Firestore, **guarded by `firestore.rules`** |
+| Creating/activating cases | Browser → Firestore, admin-only via rules |
+| AI feedback on an answer (`/api/ai/feedback`) | Server; verifies the Firebase ID token, checks answer ownership, enforces the daily limit in a transaction |
+| AI expert analysis (`/api/ai/case-analysis`) | Server; admin only |
+| Similar cases / indexing / health (`/api/similar-cases`, `/api/index-case`, `/api/vectordb-health`) | Server; signed-in users / admin / admin |
 
-## Learn More
+Secrets (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `PINECONE_API_KEY`, Firebase Admin key) are server-only.
+Only `NEXT_PUBLIC_FIREBASE_*` values reach the browser, and those are public by design.
 
-To learn more about Next.js, take a look at the following resources:
+Admins are listed in **two places that must stay in sync**: `src/lib/adminConfig.ts` and `firestore.rules`.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+### Firestore collections
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- `users/{uid}` — profile; owner read/write (can't set `isAdmin`)
+- `questions` — cases; any signed-in user reads, admins write
+- `answers` — user and AI answers; users create their own, anyone signed in can toggle their own upvote
+- `aiFeedback` — written by the server only; owner reads
+- `dailyLimits/{uid}_{YYYY-MM-DD}` — written by the server only; owner reads
 
-## Deploy on Vercel
+## AI model
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Defaults to `gemini-4-hydrogen`. Set `GEMINI_MODEL` to switch (e.g. `gemini-4-argon` for deeper reasoning)
+without changing code.

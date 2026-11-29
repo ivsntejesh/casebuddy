@@ -1,37 +1,23 @@
-// pages/api/vectordb-health.ts
+// GET /api/vectordb-health   (admin only)
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { Pinecone } from '@pinecone-database/pinecone';
+import { requireAdmin, requireMethod, sendError } from '../../lib/server/apiAuth';
 
-const pinecone = new Pinecone({
-  apiKey: process.env.PINECONE_API_KEY!,
-});
+const pinecone = new Pinecone({ apiKey: process.env.PINECONE_API_KEY! });
 
 const INDEX_NAME = 'casebuddy-cases';
 
-export default async function handler(
-  req: NextApiRequest,
-  res: NextApiResponse
-) {
-  if (req.method !== 'GET') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
-
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
-    const index = pinecone.Index(INDEX_NAME);
-    const stats = await index.describeIndexStats();
-    
+    requireMethod(req, 'GET');
+    await requireAdmin(req);
+
+    const stats = await pinecone.Index(INDEX_NAME).describeIndexStats();
     return res.status(200).json({
       healthy: true,
-      stats: {
-        totalVectorCount: stats.totalRecordCount,
-        dimension: stats.dimension,
-      },
+      stats: { totalVectorCount: stats.totalRecordCount, dimension: stats.dimension },
     });
   } catch (error) {
-    console.error('Health check failed:', error);
-    return res.status(500).json({
-      healthy: false,
-      error: 'Failed to connect to vector database',
-    });
+    return sendError(res, error);
   }
 }

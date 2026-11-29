@@ -15,10 +15,11 @@ import {
   doc,
   updateDoc,
   arrayUnion,
-  arrayRemove
+  arrayRemove,
+  increment
 } from 'firebase/firestore';
 import { Question, Answer } from '../types';
-import { geminiService } from '../lib/gemini';
+import { authedFetch } from '../lib/apiClient';
 import AIFeedbackSection from './AIFeedbackSection';
 import { 
   Clock, 
@@ -203,17 +204,11 @@ export default function HomePage() {
         ? targetAnswer.upvotes - 1 
         : targetAnswer.upvotes + 1;
       
-      if (isCurrentlyUpvoted) {
-        await updateDoc(answerRef, {
-          upvotedBy: arrayRemove(user.uid),
-          upvotes: newUpvoteCount
-        });
-      } else {
-        await updateDoc(answerRef, {
-          upvotedBy: arrayUnion(user.uid),
-          upvotes: newUpvoteCount
-        });
-      }
+      // Atomic +/-1 so concurrent votes don't overwrite each other.
+      await updateDoc(answerRef, {
+        upvotedBy: isCurrentlyUpvoted ? arrayRemove(user.uid) : arrayUnion(user.uid),
+        upvotes: increment(isCurrentlyUpvoted ? -1 : 1)
+      });
 
       const updateAnswer = (answer: Answer) => ({
         ...answer,
@@ -255,38 +250,12 @@ export default function HomePage() {
     try {
       console.log('🤖 Starting AI generation...');
       
-      const aiResponse = await geminiService.generateCaseStudyResponse(
-        todaysQuestion.title,
-        todaysQuestion.description,
-        todaysQuestion.type,
-        todaysQuestion.difficulty
-      );
-
-      console.log('✅ AI response received:', aiResponse);
-
-      const aiAnswerRef = await addDoc(collection(db, 'answers'), {
-        questionId: todaysQuestion.id,
-        userId: 'ai-assistant',
-        userDisplayName: 'AI Assistant',
-        content: aiResponse.content,
-        upvotes: 0,
-        upvotedBy: [],
-        createdAt: serverTimestamp(),
-        isAIGenerated: true
+      // Generated and saved server-side (admin-only route).
+      const { answer } = await authedFetch<{ answer: Answer }>('/api/ai/case-analysis', {
+        body: { questionId: todaysQuestion.id }
       });
 
-      const aiAnswerData: Answer = {
-        id: aiAnswerRef.id,
-        questionId: todaysQuestion.id,
-        userId: 'ai-assistant',
-        userDisplayName: 'AI Assistant',
-        content: aiResponse.content,
-        upvotes: 0,
-        upvotedBy: [],
-        createdAt: new Date()
-      };
-
-      setAiAnswer(aiAnswerData);
+      setAiAnswer(answer);
       setShowAllAnswers(true);
     } catch (error) {
       console.error('❌ Error generating AI answer:', error);

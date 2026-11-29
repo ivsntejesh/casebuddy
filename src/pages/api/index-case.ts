@@ -1,67 +1,50 @@
-// pages/api/index-case.ts
+// POST /api/index-case  { questionId }   (admin only)
+// Embeds a case and upserts it into Pinecone for "similar cases".
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { Pinecone } from '@pinecone-database/pinecone';
 import OpenAI from 'openai';
-import { isUserAdmin } from '../../lib/adminConfig';
+import { adminDb } from '../../lib/server/firebaseAdmin';
+import { requireAdmin, requireMethod, sendError, HttpError } from '../../lib/server/apiAuth';
 
-const pinecone = new Pinecone({
-  apiKey: process.env.PINECONE_API_KEY!,
-});
-
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY!,
-});
+const pinecone = new Pinecone({ apiKey: process.env.PINECONE_API_KEY! });
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY! });
 
 const INDEX_NAME = 'casebuddy-cases';
 
-export default async function handler(
-  req: NextApiRequest,
-  res: NextApiResponse
-) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
-
-  // TODO: Add proper authentication check here
-  // For now, we'll trust the client-side admin check
-  
-  const { questionId, title, description, type, difficulty, metadata } = req.body;
-
-  if (!questionId || !title || !description) {
-    return res.status(400).json({ error: 'Missing required fields' });
-  }
-
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
-    // Generate embedding
-    const textToEmbed = `${title}\n\n${description}`;
+    requireMethod(req, 'POST');
+    await requireAdmin(req);
+
+    const { questionId } = req.body ?? {};
+    if (!questionId || typeof questionId !== 'string') throw new HttpError(400, 'questionId is required');
+
+    // Index what's actually stored, not whatever the request body claims.
+    const snap = await adminDb().collection('questions').doc(questionId).get();
+    if (!snap.exists) throw new HttpError(404, 'Question not found');
+    const { title, description, type, difficulty } = snap.data()!;
+
     const embeddingResponse = await openai.embeddings.create({
       model: 'text-embedding-3-small',
-      input: textToEmbed,
+      input: `${title}\n\n${description}`,
     });
 
-    // Store in Pinecone
-    const index = pinecone.Index(INDEX_NAME);
-    await index.upsert([
+    await pinecone.Index(INDEX_NAME).upsert([
       {
         id: questionId,
         values: embeddingResponse.data[0].embedding,
         metadata: {
           questionId,
           title,
-          description: description.substring(0, 500),
+          description: String(description).substring(0, 500),
           type,
           difficulty,
-          ...metadata,
         },
       },
     ]);
 
-    return res.status(200).json({ 
-      success: true,
-      message: `Indexed case: ${title}` 
-    });
+    return res.status(200).json({ success: true, message: `Indexed case: ${title}` });
   } catch (error) {
-    console.error('Error indexing case:', error);
-    return res.status(500).json({ error: 'Failed to index case' });
+    return sendError(res, error);
   }
 }

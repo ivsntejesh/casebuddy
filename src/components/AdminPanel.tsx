@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { db } from '../lib/firebase';
 import { vectorDBService } from '../lib/vectordb';
+import { isUserAdmin } from '../lib/adminConfig';
 import AdminVectorDB from './AdminVectorDB';
 import { 
   collection, 
@@ -45,10 +46,8 @@ export default function AdminPanel() {
     isActive: false
   });
 
-  // Check if user is admin
-  const isAdmin = user?.email === 'ithatejesh@gmail.com' || 
-                  user?.email === 'ivsntejesh@gmail.com' ||
-                  process.env.NODE_ENV === 'development';
+  // UI gate only. Real enforcement is in firestore.rules and the admin API routes.
+  const isAdmin = isUserAdmin(user?.email);
 
   useEffect(() => {
     if (isAdmin) {
