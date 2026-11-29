@@ -28,4 +28,7 @@ export interface Answer {
   upvotes: number;
   upvotedBy: string[];
   createdAt: any; // Firebase timestamp
+  isAIGenerated?: boolean;
+  /** 'ideal-v1' for AI ideal solutions; missing on older-style AI analyses. */
+  solutionFormat?: string;
 }

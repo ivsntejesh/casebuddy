@@ -245,17 +245,19 @@ export default function HomePage() {
     }
   };
 
-  const generateAIAnswer = async () => {
-    if (!todaysQuestion || loadingAI || aiAnswer || !isAdmin) return;
+  // Admin: generate the ideal solution, or replace an existing one (regenerate).
+  const generateAIAnswer = async (regenerate = false) => {
+    if (!todaysQuestion || loadingAI || !isAdmin || (aiAnswer && !regenerate)) return;
+    if (regenerate && !confirm('Replace the current solution for everyone? Its upvotes will be reset.')) return;
     setLoadingAI(true);
     setAiError(null);
     try {
       const { answer } = await authedFetch<{ answer: Answer }>('/api/ai/case-analysis', {
-        body: { questionId: todaysQuestion.id },
+        body: { questionId: todaysQuestion.id, regenerate },
       });
       setAiAnswer(answer);
     } catch (error) {
-      setAiError(error instanceof Error ? error.message : 'Failed to generate AI analysis');
+      setAiError(error instanceof Error ? error.message : 'Failed to generate the ideal solution');
     } finally {
       setLoadingAI(false);
     }
@@ -297,7 +299,7 @@ export default function HomePage() {
   const tabs: { id: Tab; label: string; icon: typeof FileText; hidden?: boolean }[] = [
     { id: 'solution', label: 'Your solution', icon: FileText },
     { id: 'review', label: 'AI review', icon: Sparkles },
-    { id: 'expert', label: 'Expert analysis', icon: Bot, hidden: !showExpertTab },
+    { id: 'expert', label: 'Ideal solution', icon: Bot, hidden: !showExpertTab },
   ];
 
   if (loading) {
@@ -447,7 +449,7 @@ export default function HomePage() {
                     </div>
                   </div>
                 ) : (
-                  /* ---------- Solved: toggle between solution / AI review / expert analysis ---------- */
+                  /* ---------- Solved: toggle between solution / AI review / ideal solution ---------- */
                   <div className="border-t border-gray-100">
                     <div className="px-6 pt-5 sm:px-8">
                       <div role="tablist" aria-label="Solution views" className="inline-flex flex-wrap gap-1 rounded-xl bg-gray-100 p-1">
@@ -496,44 +498,80 @@ export default function HomePage() {
 
                     {showExpertTab && (
                       <div role="tabpanel" hidden={tab !== 'expert'} className="p-6 sm:p-8">
+                        {aiError && (
+                          <p className="mb-4 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+                            <AlertTriangle className="h-4 w-4 flex-shrink-0" /> {aiError}
+                          </p>
+                        )}
+                        {loadingAI && (
+                          <div className="mb-4 flex items-center gap-3 rounded-xl border border-purple-200 bg-purple-50 p-4 text-sm text-purple-900">
+                            <Loader2 className="h-5 w-5 flex-shrink-0 animate-spin" />
+                            Writing the ideal solution… this usually takes 30–60 seconds.
+                          </div>
+                        )}
+
                         {aiAnswer ? (
                           <>
-                            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
                                 <Bot className="h-5 w-5 text-purple-600" />
-                                <h3 className="text-lg font-semibold text-gray-900">Expert analysis</h3>
+                                <h3 className="text-lg font-semibold text-gray-900">Ideal solution</h3>
                                 <span className="rounded-full bg-purple-100 px-2 py-0.5 text-xs font-medium text-purple-700">
                                   AI generated
                                 </span>
                               </div>
-                              {renderUpvote(aiAnswer)}
+                              <div className="flex items-center gap-2">
+                                {isAdmin && aiAnswer.solutionFormat && !loadingAI && (
+                                  <button
+                                    onClick={() => generateAIAnswer(true)}
+                                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-gray-500 hover:bg-gray-100 hover:text-gray-700"
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" /> Regenerate
+                                  </button>
+                                )}
+                                {renderUpvote(aiAnswer)}
+                              </div>
                             </div>
-                            <Markdown text={aiAnswer.content} />
-                          </>
-                        ) : loadingAI ? (
-                          <div className="flex items-center gap-3 rounded-xl border border-purple-200 bg-purple-50 p-6 text-purple-900">
-                            <Loader2 className="h-5 w-5 animate-spin" /> Generating expert analysis… this can take up to a minute.
-                          </div>
-                        ) : (
-                          <div className="rounded-xl border-2 border-dashed border-purple-200 p-8 text-center">
-                            <Bot className="mx-auto mb-3 h-10 w-10 text-purple-400" />
-                            <h3 className="mb-1 font-semibold text-gray-900">No expert analysis yet</h3>
-                            <p className="mb-4 text-sm text-gray-600">
-                              As an admin you can generate a model answer for everyone to compare against.
+                            <p className="mb-5 text-sm text-gray-500">
+                              How a strong candidate would answer this case. Compare it with your solution.
                             </p>
-                            {aiError && (
-                              <p className="mx-auto mb-4 flex max-w-md items-center justify-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
-                                <AlertTriangle className="h-4 w-4 flex-shrink-0" /> {aiError}
-                              </p>
+
+                            {/* Older analyses were coaching notes, not full answers. */}
+                            {!aiAnswer.solutionFormat && isAdmin && !loadingAI && (
+                              <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4">
+                                <p className="text-sm text-amber-900">
+                                  This is an older-style analysis (approach notes), not a full ideal solution.
+                                </p>
+                                <button
+                                  onClick={() => generateAIAnswer(true)}
+                                  className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700"
+                                >
+                                  <RefreshCw className="h-4 w-4" /> Regenerate as ideal solution
+                                </button>
+                              </div>
                             )}
-                            <button
-                              onClick={generateAIAnswer}
-                              className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-purple-600 to-blue-600 px-5 py-2.5 font-medium text-white hover:from-purple-700 hover:to-blue-700"
-                            >
-                              {aiError ? <RefreshCw className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
-                              {aiError ? 'Try again' : 'Generate expert analysis'}
-                            </button>
-                          </div>
+
+                            <div className={loadingAI ? 'opacity-50' : ''}>
+                              <Markdown text={aiAnswer.content} />
+                            </div>
+                          </>
+                        ) : (
+                          !loadingAI && (
+                            <div className="rounded-xl border-2 border-dashed border-purple-200 p-8 text-center">
+                              <Bot className="mx-auto mb-3 h-10 w-10 text-purple-400" />
+                              <h3 className="mb-1 font-semibold text-gray-900">No ideal solution yet</h3>
+                              <p className="mb-4 text-sm text-gray-600">
+                                As an admin you can generate the ideal answer to this case for everyone to compare against.
+                              </p>
+                              <button
+                                onClick={() => generateAIAnswer()}
+                                className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-purple-600 to-blue-600 px-5 py-2.5 font-medium text-white hover:from-purple-700 hover:to-blue-700"
+                              >
+                                {aiError ? <RefreshCw className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
+                                {aiError ? 'Try again' : 'Generate ideal solution'}
+                              </button>
+                            </div>
+                          )
                         )}
                       </div>
                     )}

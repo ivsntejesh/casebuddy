@@ -18,8 +18,10 @@ import {
 import { Question, Answer } from '../types';
 import { authedFetch } from '../lib/apiClient';
 import AIFeedbackModal from './AIFeedbackModal';
-import { 
-  Calendar, 
+import Markdown from './Markdown';
+import {
+  RefreshCw,
+  Calendar,
   MessageSquare, 
   ThumbsUp, 
   User, 
@@ -170,60 +172,32 @@ export default function PastQuestions() {
     }
   };
 
-  const toggleAnswers = (questionIndex: number) => {
-    setQuestions(prev => 
-      prev.map((q, index) => 
-        index === questionIndex 
-          ? { ...q, showAnswers: !q.showAnswers }
-          : q
-      )
-    );
-  };
+  // Keyed by question id (not list position): the rendered list is filtered,
+  // so positions don't match the full `questions` array.
+  const updateQuestion = (questionId: string, patch: Partial<QuestionWithAnswers>) =>
+    setQuestions(prev => prev.map(q => (q.id === questionId ? { ...q, ...patch } : q)));
 
-  const generateAIAnswer = async (questionIndex: number) => {
-    if (!isAdmin) {
-      alert('Only administrators can generate AI answers.');
-      return;
-    }
+  const toggleAnswers = (questionId: string) =>
+    setQuestions(prev => prev.map(q => (q.id === questionId ? { ...q, showAnswers: !q.showAnswers } : q)));
 
-    const question = questions[questionIndex];
-    
-    if (question.aiAnswer) {
-      alert('AI answer already exists for this question.');
-      return;
-    }
-    
-    setQuestions(prev => 
-      prev.map((q, index) => 
-        index === questionIndex 
-          ? { ...q, loadingAI: true }
-          : q
-      )
-    );
+  // Admin: generate the ideal solution, or replace an existing one (regenerate).
+  const generateAIAnswer = async (questionId: string, regenerate = false) => {
+    if (!isAdmin) return;
+    const question = questions.find(q => q.id === questionId);
+    if (!question || question.loadingAI || (question.aiAnswer && !regenerate)) return;
+    if (regenerate && !confirm('Replace the current solution for everyone? Its upvotes will be reset.')) return;
 
+    updateQuestion(questionId, { loadingAI: true });
     try {
       // Generated and saved server-side (admin-only route).
       const { answer: aiAnswer } = await authedFetch<{ answer: Answer }>('/api/ai/case-analysis', {
-        body: { questionId: question.id }
+        body: { questionId, regenerate }
       });
-
-      setQuestions(prev => 
-        prev.map((q, index) => 
-          index === questionIndex 
-            ? { ...q, aiAnswer, loadingAI: false }
-            : q
-        )
-      );
+      updateQuestion(questionId, { aiAnswer, loadingAI: false });
     } catch (error) {
-      console.error('Error generating AI answer:', error);
-      alert('Failed to generate AI answer. Please try again.');
-      setQuestions(prev => 
-        prev.map((q, index) => 
-          index === questionIndex 
-            ? { ...q, loadingAI: false }
-            : q
-        )
-      );
+      console.error('Error generating ideal solution:', error);
+      alert(error instanceof Error ? error.message : 'Failed to generate the ideal solution. Please try again.');
+      updateQuestion(questionId, { loadingAI: false });
     }
   };
 
@@ -377,7 +351,7 @@ export default function PastQuestions() {
                   </div>
                   
                   <button
-                    onClick={() => toggleAnswers(index)}
+                    onClick={() => toggleAnswers(question.id)}
                     className="flex items-center space-x-2 text-blue-600 hover:text-blue-700 font-medium transition duration-200"
                   >
                     <MessageSquare className="w-4 h-4" />
@@ -403,7 +377,7 @@ export default function PastQuestions() {
                           Generating...
                         </span>
                       </div>
-                      <p className="text-purple-700">Generating expert analysis...</p>
+                      <p className="text-purple-700">Writing the ideal solution… this usually takes 30–60 seconds.</p>
                     </div>
                   )}
 
@@ -412,10 +386,24 @@ export default function PastQuestions() {
                       <div className="flex items-center justify-between mb-3">
                         <div className="flex items-center space-x-2">
                           <Bot className="w-5 h-5 text-purple-600" />
-                          <span className="font-semibold text-purple-900">AI Assistant</span>
+                          <span className="font-semibold text-purple-900">Ideal solution</span>
                           <span className="px-2 py-1 text-xs bg-purple-100 text-purple-700 rounded-full">
                             AI Generated
                           </span>
+                          {isAdmin && !question.loadingAI && (
+                            <button
+                              onClick={() => generateAIAnswer(question.id, true)}
+                              className={`ml-1 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium ${
+                                question.aiAnswer.solutionFormat
+                                  ? 'text-gray-500 hover:bg-white hover:text-gray-700'
+                                  : 'bg-amber-600 text-white hover:bg-amber-700'
+                              }`}
+                              title={question.aiAnswer.solutionFormat ? 'Regenerate' : 'Older-style analysis: regenerate as a full ideal solution'}
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              {question.aiAnswer.solutionFormat ? 'Regenerate' : 'Regenerate as ideal solution'}
+                            </button>
+                          )}
                         </div>
                         <button
                           onClick={() => handleUpvote(
@@ -432,10 +420,8 @@ export default function PastQuestions() {
                           <span>{question.aiAnswer.upvotes}</span>
                         </button>
                       </div>
-                      <div className="prose prose-purple max-w-none">
-                        <p className="text-gray-800 whitespace-pre-wrap leading-relaxed">
-                          {question.aiAnswer.content}
-                        </p>
+                      <div className={question.loadingAI ? 'opacity-50' : ''}>
+                        <Markdown text={question.aiAnswer.content} />
                       </div>
                     </div>
                   )}
@@ -448,11 +434,11 @@ export default function PastQuestions() {
                           <span className="font-medium text-gray-900">Admin Controls</span>
                         </div>
                         <button
-                          onClick={() => generateAIAnswer(index)}
+                          onClick={() => generateAIAnswer(question.id)}
                           className="flex items-center space-x-2 bg-gradient-to-r from-purple-500 to-blue-500 hover:from-purple-600 hover:to-blue-600 text-white font-medium py-2 px-4 rounded-lg transition duration-200"
                         >
                           <Sparkles className="w-4 h-4" />
-                          <span>Generate AI Analysis</span>
+                          <span>Generate ideal solution</span>
                         </button>
                       </div>
                     </div>
@@ -950,7 +936,7 @@ export default function PastQuestions() {
 //                   </div>
                   
 //                   <button
-//                     onClick={() => toggleAnswers(index)}
+//                     onClick={() => toggleAnswers(question.id)}
 //                     className="flex items-center space-x-2 text-blue-600 hover:text-blue-700 font-medium transition duration-200"
 //                   >
 //                     <MessageSquare className="w-4 h-4" />
@@ -1025,7 +1011,7 @@ export default function PastQuestions() {
 //                           <span className="font-medium text-gray-900">Admin Controls</span>
 //                         </div>
 //                         <button
-//                           onClick={() => generateAIAnswer(index)}
+//                           onClick={() => generateAIAnswer(question.id)}
 //                           className="flex items-center space-x-2 bg-gradient-to-r from-purple-500 to-blue-500 hover:from-purple-600 hover:to-blue-600 text-white font-medium py-2 px-4 rounded-lg transition duration-200"
 //                         >
 //                           <Sparkles className="w-4 h-4" />

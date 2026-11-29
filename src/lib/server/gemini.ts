@@ -39,6 +39,8 @@ interface GenerateOptions<T> {
   responseSchema?: object;
   /** Turns raw text into the result, or throws RetryableError if it's unusable. */
   parse: (text: string) => T;
+  /** Per-attempt timeout; long answers need more than the default. */
+  attemptTimeoutMs?: number;
 }
 
 async function generate<T>(prompt: string, options: GenerateOptions<T>): Promise<T> {
@@ -60,7 +62,8 @@ async function generate<T>(prompt: string, options: GenerateOptions<T>): Promise
     const remaining = deadline - Date.now();
     if (remaining < 3_000) break;
     try {
-      const text = await callModel(plan[i], apiKey, prompt, options, Math.min(ATTEMPT_TIMEOUT_MS, remaining));
+      const timeout = Math.min(options.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS, remaining);
+      const text = await callModel(plan[i], apiKey, prompt, options, timeout);
       return options.parse(text);
     } catch (err) {
       lastError = err;
@@ -141,58 +144,71 @@ async function callModel(
 }
 
 // ---------------------------------------------------------------------------
-// Expert case analysis (admin "Generate AI Analysis")
+// Ideal solution (admin "Generate ideal solution")
+// The answer a top candidate would actually deliver — not advice on how to approach it.
 // ---------------------------------------------------------------------------
 
-export function generateCaseAnalysis(
+/** Stored on the answer doc so the UI can tell new ideal solutions from old-style analyses. */
+export const IDEAL_SOLUTION_FORMAT = 'ideal-v1';
+
+const SOLUTION_OUTLINES: Record<'consulting' | 'product', { heading: string; guide: string }[]> = {
+  product: [
+    { heading: 'Clarifying questions & assumptions', guide: '3-4 questions you would ask the interviewer, each followed by the assumption you will proceed with.' },
+    { heading: 'Goal & north-star metric', guide: 'The business goal for the company and the single metric that defines success.' },
+    { heading: 'Target users', guide: 'Segment the users, then pick the segment to focus on and say why.' },
+    { heading: 'Key pain points', guide: 'The 3-4 most important pain points for that segment, ranked, each with a one-line reason.' },
+    { heading: 'Solutions', guide: '3-4 solution ideas, prioritised by impact vs effort. Describe the top 1-2 concretely: the features and the user flow step by step.' },
+    { heading: 'Success metrics', guide: 'North-star metric plus 2-3 supporting and guardrail metrics, with realistic targets.' },
+    { heading: 'Risks & trade-offs', guide: 'The main risks and trade-offs, each with a mitigation.' },
+    { heading: 'Recommendation', guide: 'A crisp 2-4 sentence close, exactly as you would end the interview: what to build first and why.' },
+  ],
+  consulting: [
+    { heading: 'Clarifying questions & assumptions', guide: '3-4 questions you would ask the interviewer, each followed by the assumption you will proceed with.' },
+    { heading: 'Structure', guide: 'A MECE issue tree or framework tailored to this specific case (not a generic one), with its main branches.' },
+    { heading: 'Analysis', guide: 'Work through each branch with concrete, realistic numbers stated as assumptions. Show the maths step by step.' },
+    { heading: 'Key insights', guide: 'The 2-3 insights the analysis reveals, each tied to a number from the analysis.' },
+    { heading: 'Recommendation', guide: 'A clear answer to the case question, with the 2-3 reasons that support it.' },
+    { heading: 'Risks & next steps', guide: 'The main risks, how to mitigate them, and the immediate next steps.' },
+    { heading: 'Final summary', guide: 'A 2-4 sentence close, exactly as you would say it to the partner or client.' },
+  ],
+};
+
+const SOLUTION_LENGTH = { easy: '450-600', medium: '600-800', hard: '800-1000' } as const;
+
+export function generateIdealSolution(
   title: string,
   description: string,
   type: 'consulting' | 'product',
   difficulty: 'easy' | 'medium' | 'hard'
 ): Promise<string> {
-  const prompt = `You are an expert case interview coach specializing in ${type} cases. Analyze this ${difficulty} difficulty case study and provide a COMPLETE, well-structured response.
+  const outline = SOLUTION_OUTLINES[type] ?? SOLUTION_OUTLINES.consulting;
+  const words = SOLUTION_LENGTH[difficulty] ?? SOLUTION_LENGTH.medium;
 
-CRITICAL: You must complete your entire analysis. Do not stop mid-sentence or mid-section.
+  const prompt = `You are a top-performing candidate in a ${type === 'product' ? 'product management' : 'management consulting'} case interview. Write the IDEAL answer to the case below, exactly as you would deliver it to the interviewer.
 
-Structure your response in exactly 4 sections, using these markdown headings:
+This must be an actual solution, not advice about how to approach the case:
+- Commit to specific decisions, features, numbers and recommendations for THIS case and company.
+- Where data isn't given, state a realistic assumption with a number and use it.
+- Write in the first person ("I'd assume…", "I'd prioritise…").
+- Do not tell the reader to "conduct research" or "gather data" instead of answering.
+- About ${words} words in total.
 
-## 1. FRAMEWORK & APPROACH (<=100 words)
-- Identify the most appropriate framework for this case
-- Explain why this framework fits the problem
-- Outline your structured thinking approach
-- List 3-5 key questions you would ask
+Use exactly these markdown headings, in this order, numbered as shown:
+${outline.map((s, i) => `## ${i + 1}. ${s.heading}\n(${s.guide})`).join('\n\n')}
 
-## 2. KEY ANALYSIS (<=120 words)
-- Break down the main issues to examine
-- Identify critical data points needed
-- State key assumptions clearly
-- Highlight potential root causes
-- Consider both quantitative and qualitative factors
+Formatting: "-" bullets and **bold** for key terms. No tables. Complete every section; do not stop mid-sentence.
 
-## 3. RECOMMENDATIONS (<=100 words)
-- Provide 3-5 specific, actionable recommendations
-- Prioritize recommendations (quick wins vs long-term)
-- Explain the rationale for each recommendation
-- Include implementation considerations
-
-## 4. RISKS & NEXT STEPS (<=80 words)
-- Identify major risks and mitigation strategies
-- Outline immediate next steps
-- Define success metrics
-- Suggest contingency plans
-
-Tone: Clear, practical, MBA interview-style. Use "-" bullet points and **bold** for key terms. Ensure you complete all 4 sections fully before ending your response.
-
-Case Study: ${title}
+Case (${difficulty}): ${title}
 
 ${description}`;
 
   return generate(prompt, {
     maxOutputTokens: ANALYSIS_MAX_TOKENS,
+    attemptTimeoutMs: 40_000,
     parse: (text) => {
-      // All four sections must be present, otherwise try again.
-      const missing = [1, 2, 3, 4].filter((n) => !new RegExp(`##\\s*${n}\\.`).test(text));
-      if (missing.length) throw new RetryableError(`analysis missing section(s) ${missing.join(', ')}`);
+      // Every section must be present, otherwise try again.
+      const missing = outline.map((_, i) => i + 1).filter((n) => !new RegExp(`^##\\s*${n}\\.`, 'm').test(text));
+      if (missing.length) throw new RetryableError(`solution missing section(s) ${missing.join(', ')}`);
       return text;
     },
   });

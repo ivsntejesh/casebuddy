@@ -1,10 +1,11 @@
-// POST /api/ai/case-analysis  { questionId }   (admin only)
-// Generates the "AI Expert Analysis" answer for a case and stores it in `answers`.
+// POST /api/ai/case-analysis  { questionId, regenerate? }   (admin only)
+// Generates the ideal solution for a case and stores it in `answers` as the AI answer.
+// With regenerate: true, an existing AI answer is replaced in place.
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '../../../lib/server/firebaseAdmin';
 import { requireAdmin, requireMethod, sendError, HttpError } from '../../../lib/server/apiAuth';
-import { generateCaseAnalysis } from '../../../lib/server/gemini';
+import { generateIdealSolution, IDEAL_SOLUTION_FORMAT } from '../../../lib/server/gemini';
 
 const AI_USER_ID = 'ai-assistant';
 
@@ -16,7 +17,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     requireMethod(req, 'POST');
     await requireAdmin(req);
 
-    const { questionId } = req.body ?? {};
+    const { questionId, regenerate } = req.body ?? {};
     if (!questionId || typeof questionId !== 'string') throw new HttpError(400, 'questionId is required');
 
     const db = adminDb();
@@ -30,13 +31,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       .where('userId', '==', AI_USER_ID)
       .limit(1)
       .get();
-    if (!existing.empty) throw new HttpError(409, 'An AI answer already exists for this question');
+    const existingDoc = existing.empty ? null : existing.docs[0];
+    if (existingDoc && regenerate !== true) {
+      throw new HttpError(409, 'An AI solution already exists for this question');
+    }
 
     let content: string;
     try {
-      content = await generateCaseAnalysis(question.title, question.description, question.type, question.difficulty);
+      content = await generateIdealSolution(question.title, question.description, question.type, question.difficulty);
     } catch (err) {
-      throw new HttpError(502, err instanceof Error ? err.message : 'Failed to generate AI analysis');
+      throw new HttpError(502, err instanceof Error ? err.message : 'Failed to generate the ideal solution');
     }
 
     const data = {
@@ -44,13 +48,23 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       userId: AI_USER_ID,
       userDisplayName: 'AI Assistant',
       content,
+      // New content: votes on the old text no longer apply.
       upvotes: 0,
       upvotedBy: [] as string[],
       isAIGenerated: true,
+      solutionFormat: IDEAL_SOLUTION_FORMAT,
     };
-    const ref = await db.collection('answers').add({ ...data, createdAt: FieldValue.serverTimestamp() });
 
-    return res.status(200).json({ answer: { id: ref.id, ...data, createdAt: new Date().toISOString() } });
+    let id: string;
+    if (existingDoc) {
+      await existingDoc.ref.update({ ...data, regeneratedAt: FieldValue.serverTimestamp() });
+      id = existingDoc.id;
+    } else {
+      id = (await db.collection('answers').add({ ...data, createdAt: FieldValue.serverTimestamp() })).id;
+    }
+
+    const createdAt = existingDoc?.data().createdAt?.toDate?.().toISOString() ?? new Date().toISOString();
+    return res.status(200).json({ answer: { id, ...data, createdAt } });
   } catch (error) {
     return sendError(res, error);
   }
