@@ -37,8 +37,6 @@ import {
   AlertTriangle,
   RefreshCw,
   FileText,
-  ChevronDown,
-  ChevronUp,
   Award,
   MessageSquare,
   Info,
@@ -106,7 +104,6 @@ export default function HomePage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const [tab, setTab] = useState<Tab>('solution');
-  const [showCase, setShowCase] = useState(true);
   const [expandedAnswers, setExpandedAnswers] = useState<Set<string>>(new Set());
 
   const [loadingAI, setLoadingAI] = useState(false);
@@ -159,7 +156,6 @@ export default function HomePage() {
         setUserAnswer(mine);
         setAiAnswer(answers.find((a) => a.userId === AI_USER_ID) || null);
         setCommunityAnswers(answers.filter((a) => a.userId !== AI_USER_ID && a.userId !== user.uid));
-        if (mine) setShowCase(false); // already solved: focus on the solution/review
       } catch (error) {
         console.error("Error fetching today's question:", error);
       } finally {
@@ -202,7 +198,6 @@ export default function HomePage() {
       });
       writeDraft(todaysQuestion.id, '');
       setDraft('');
-      setShowCase(false);
       setTab('solution');
       setStats((s) => ({ ...s, solved: s.solved + 1 }));
     } catch (error) {
@@ -397,20 +392,9 @@ export default function HomePage() {
 
                   <h2 className="mb-4 text-2xl font-bold text-gray-900 sm:text-3xl">{todaysQuestion.title}</h2>
 
-                  {userAnswer && (
-                    <button
-                      onClick={() => setShowCase((s) => !s)}
-                      className="mb-3 inline-flex items-center gap-1 text-sm font-medium text-blue-700 hover:text-blue-800"
-                    >
-                      {showCase ? 'Hide case details' : 'Show case details'}
-                      {showCase ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                    </button>
-                  )}
-                  {showCase && (
-                    <div className="rounded-xl border-l-4 border-blue-500 bg-gray-50 p-5">
-                      <p className="whitespace-pre-wrap leading-relaxed text-gray-800">{todaysQuestion.description}</p>
-                    </div>
-                  )}
+                  <div className="rounded-xl border-l-4 border-blue-500 bg-gray-50 p-5">
+                    <p className="whitespace-pre-wrap leading-relaxed text-gray-800">{todaysQuestion.description}</p>
+                  </div>
                 </div>
 
                 {!userAnswer ? (
