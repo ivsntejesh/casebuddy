@@ -12,6 +12,9 @@ const MIN_ANSWER_LENGTH = 50;
 
 const toIso = (ts: any) => (ts?.toDate ? ts.toDate().toISOString() : ts ?? null);
 
+// Vercel: allow time for AI generation incl. retry/fallback (default limit is lower).
+export const config = { maxDuration: 60 };
+
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
     requireMethod(req, 'POST');

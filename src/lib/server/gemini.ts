@@ -11,31 +11,86 @@ const SAFETY_SETTINGS = [
   'HARM_CATEGORY_DANGEROUS_CONTENT',
 ].map((category) => ({ category, threshold: 'BLOCK_MEDIUM_AND_ABOVE' }));
 
+// Tried in order when the primary model is overloaded (503) or rate-limited (429).
+// Ends with a light model that stays available under load. Override with a
+// comma-separated GEMINI_FALLBACK_MODELS (set it to "" to disable fallback).
+const DEFAULT_FALLBACK_MODELS = 'gemini-3.8-flash,gemini-3.5-flash-lite';
+// Whole call must finish inside the API route's time limit (see `maxDuration` in the routes).
+const TOTAL_BUDGET_MS = 55_000;
+// Overloaded models sometimes hang for minutes before answering 503; don't wait that long.
+const ATTEMPT_TIMEOUT_MS = 15_000;
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+
+class RetryableError extends Error {}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function generate(prompt: string, maxOutputTokens: number): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error('GEMINI_API_KEY is not configured');
 
-  const model = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  const primary = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  const fallbacks = (process.env.GEMINI_FALLBACK_MODELS ?? DEFAULT_FALLBACK_MODELS)
+    .split(',')
+    .map((m) => m.trim())
+    .filter((m) => m && m !== primary);
+  // Primary gets one retry; each fallback gets one try.
+  const plan = [primary, primary, ...fallbacks];
+
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
+  let lastError: unknown;
+
+  for (let i = 0; i < plan.length; i++) {
+    const remaining = deadline - Date.now();
+    if (remaining < 3_000) break;
+    try {
+      return await callModel(plan[i], apiKey, prompt, maxOutputTokens, Math.min(ATTEMPT_TIMEOUT_MS, remaining));
+    } catch (err) {
+      lastError = err;
+      if (!(err instanceof RetryableError)) throw err;
+      console.warn(`Gemini ${plan[i]} attempt failed (${err.message}); ${i + 1 < plan.length ? 'retrying' : 'giving up'}`);
+      if (i + 1 < plan.length && plan[i + 1] === plan[i]) await sleep(1_500);
+    }
+  }
+
+  console.error('Gemini: all attempts failed', lastError);
+  throw new Error('The AI service is busy right now. Please try again in a minute.');
+}
+
+async function callModel(
+  model: string,
+  apiKey: string,
+  prompt: string,
+  maxOutputTokens: number,
+  timeoutMs: number
+): Promise<string> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      // Header instead of ?key= so the key doesn't end up in URL logs.
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.7, maxOutputTokens },
-      safetySettings: SAFETY_SETTINGS,
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        // Header instead of ?key= so the key doesn't end up in URL logs.
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.7, maxOutputTokens },
+        safetySettings: SAFETY_SETTINGS,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    // Timeout or network failure: worth another attempt.
+    throw new RetryableError(err instanceof Error ? err.name : 'network error');
+  }
 
   if (!response.ok) {
     const body = await response.text();
+    if (RETRYABLE_STATUS.has(response.status)) throw new RetryableError(`HTTP ${response.status}`);
     console.error(`Gemini ${model} error ${response.status}:`, body);
-    if (response.status === 429) throw new Error('AI service is busy. Please try again in a minute.');
     throw new Error(`AI service error (${response.status})`);
   }
 
