@@ -11,6 +11,12 @@ const firebaseConfig = {
   appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
 };
 
+if (!firebaseConfig.apiKey || !firebaseConfig.projectId || !firebaseConfig.authDomain) {
+  throw new Error(
+    'Firebase web config is missing. Copy .env.example to .env.local, fill in the NEXT_PUBLIC_FIREBASE_* values, and restart `npm run dev`.'
+  );
+}
+
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
 

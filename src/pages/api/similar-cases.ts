@@ -1,14 +1,9 @@
 // POST /api/similar-cases  { questionId, topK? }   (signed-in users)
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { Pinecone } from '@pinecone-database/pinecone';
-import OpenAI from 'openai';
 import { adminDb } from '../../lib/server/firebaseAdmin';
 import { requireMethod, requireUser, sendError, HttpError } from '../../lib/server/apiAuth';
+import { embed, getPineconeIndex } from '../../lib/server/vectorClients';
 
-const pinecone = new Pinecone({ apiKey: process.env.PINECONE_API_KEY! });
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY! });
-
-const INDEX_NAME = 'casebuddy-cases';
 const MAX_TOP_K = 10;
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -20,7 +15,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (!questionId || typeof questionId !== 'string') throw new HttpError(400, 'questionId is required');
     const topK = Math.min(Math.max(Number(req.body.topK) || 5, 1), MAX_TOP_K);
 
-    const index = pinecone.Index(INDEX_NAME);
+    const index = getPineconeIndex();
 
     // Reuse the stored vector when the case is already indexed (no OpenAI call needed).
     const fetched = await index.fetch([questionId]).catch(() => null);
@@ -30,11 +25,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const snap = await adminDb().collection('questions').doc(questionId).get();
       if (!snap.exists) throw new HttpError(404, 'Question not found');
       const { title, description } = snap.data()!;
-      const embedding = await openai.embeddings.create({
-        model: 'text-embedding-3-small',
-        input: `${title}\n\n${description}`,
-      });
-      vector = embedding.data[0].embedding;
+      vector = await embed(`${title}\n\n${description}`);
     }
 
     const queryResponse = await index.query({ vector, topK: topK + 1, includeMetadata: true });

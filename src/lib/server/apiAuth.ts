@@ -19,9 +19,11 @@ export async function requireUser(req: NextApiRequest): Promise<AuthedUser> {
   const match = (req.headers.authorization || '').match(/^Bearer (.+)$/);
   if (!match) throw new HttpError(401, 'Missing auth token');
 
+  // Outside the try: a missing Admin config is a server error, not a bad token.
+  const auth = adminAuth();
   let decoded;
   try {
-    decoded = await adminAuth().verifyIdToken(match[1]);
+    decoded = await auth.verifyIdToken(match[1]);
   } catch {
     throw new HttpError(401, 'Invalid or expired auth token');
   }

@@ -1,15 +1,9 @@
 // POST /api/index-case  { questionId }   (admin only)
 // Embeds a case and upserts it into Pinecone for "similar cases".
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { Pinecone } from '@pinecone-database/pinecone';
-import OpenAI from 'openai';
 import { adminDb } from '../../lib/server/firebaseAdmin';
 import { requireAdmin, requireMethod, sendError, HttpError } from '../../lib/server/apiAuth';
-
-const pinecone = new Pinecone({ apiKey: process.env.PINECONE_API_KEY! });
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY! });
-
-const INDEX_NAME = 'casebuddy-cases';
+import { embed, getPineconeIndex } from '../../lib/server/vectorClients';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
@@ -24,15 +18,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (!snap.exists) throw new HttpError(404, 'Question not found');
     const { title, description, type, difficulty } = snap.data()!;
 
-    const embeddingResponse = await openai.embeddings.create({
-      model: 'text-embedding-3-small',
-      input: `${title}\n\n${description}`,
-    });
-
-    await pinecone.Index(INDEX_NAME).upsert([
+    await getPineconeIndex().upsert([
       {
         id: questionId,
-        values: embeddingResponse.data[0].embedding,
+        values: await embed(`${title}\n\n${description}`),
         metadata: {
           questionId,
           title,
