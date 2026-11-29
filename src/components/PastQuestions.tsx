@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { db } from '../lib/firebase';
 import { isUserAdmin } from '../lib/adminConfig';
+import Link from 'next/link';
 import SimilarCases from './SimilarCases';
 import { 
   collection, 
@@ -21,6 +22,7 @@ import AIFeedbackModal from './AIFeedbackModal';
 import Markdown from './Markdown';
 import {
   RefreshCw,
+  ArrowRight,
   Calendar,
   MessageSquare, 
   ThumbsUp, 
@@ -350,18 +352,26 @@ export default function PastQuestions() {
                     </div>
                   </div>
                   
-                  <button
-                    onClick={() => toggleAnswers(question.id)}
-                    className="flex items-center space-x-2 text-blue-600 hover:text-blue-700 font-medium transition duration-200"
-                  >
-                    <MessageSquare className="w-4 h-4" />
-                    <span>{question.answers.length} Solutions</span>
-                    {question.showAnswers ? (
-                      <ChevronUp className="w-4 h-4" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4" />
-                    )}
-                  </button>
+                  <div className="flex items-center gap-4">
+                    <button
+                      onClick={() => toggleAnswers(question.id)}
+                      className="flex items-center space-x-2 text-blue-600 hover:text-blue-700 font-medium transition duration-200"
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                      <span>{question.answers.length} Solutions</span>
+                      {question.showAnswers ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </button>
+                    <Link
+                      href={`/case/${question.id}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-blue-700"
+                    >
+                      Open case <ArrowRight className="w-4 h-4" />
+                    </Link>
+                  </div>
                 </div>
               </div>
 
