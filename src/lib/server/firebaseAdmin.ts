@@ -8,12 +8,19 @@ import { getFirestore } from 'firebase-admin/firestore';
  * (hosts like Vercel keep them literally), with literal "\n" sequences, real newlines, or CRLF.
  */
 function normalizePrivateKey(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  let key = raw.trim();
-  if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
-    key = key.slice(1, -1);
-  }
+  const key = unquote(raw);
+  if (!key) return undefined;
   return key.replace(/\\n/g, '\n').replace(/\r\n?/g, '\n').trim() + '\n';
+}
+
+/** Trims an env value and removes one pair of surrounding quotes, if present. */
+function unquote(raw: string | undefined): string | undefined {
+  let value = raw?.trim();
+  if (!value) return undefined;
+  if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.endsWith(value[0])) {
+    value = value.slice(1, -1).trim();
+  }
+  return value || undefined;
 }
 
 function getAdminApp(): App {
@@ -21,8 +28,8 @@ function getAdminApp(): App {
   if (existing.length) return existing[0];
 
   const projectId =
-    process.env.FIREBASE_ADMIN_PROJECT_ID || process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
-  const clientEmail = process.env.FIREBASE_ADMIN_CLIENT_EMAIL;
+    unquote(process.env.FIREBASE_ADMIN_PROJECT_ID) || unquote(process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID);
+  const clientEmail = unquote(process.env.FIREBASE_ADMIN_CLIENT_EMAIL);
   const privateKey = normalizePrivateKey(process.env.FIREBASE_ADMIN_PRIVATE_KEY);
 
   if (!projectId || !clientEmail || !privateKey) {
