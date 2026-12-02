@@ -3,7 +3,7 @@
 Daily case-interview practice for MBA students. One case is active each day; students submit
 solutions, upvote each other, get AI feedback on their answer, and get "similar case" suggestions.
 
-**Stack:** Next.js 14 (Pages Router) · Firebase Auth (Google) + Firestore · Gemini · OpenAI embeddings + Pinecone
+**Stack:** Next.js 14 (Pages Router) · Firebase Auth (Google) + Firestore · OpenAI (GPT-6 Luna + embeddings) · Pinecone
 
 ## Setup
 
@@ -26,7 +26,7 @@ solutions, upvote each other, get AI feedback on their answer, and get "similar 
 | AI expert analysis (`/api/ai/case-analysis`) | Server; admin only |
 | Similar cases / indexing / health (`/api/similar-cases`, `/api/index-case`, `/api/vectordb-health`) | Server; signed-in users / admin / admin |
 
-Secrets (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `PINECONE_API_KEY`, Firebase Admin key) are server-only.
+Secrets (`OPENAI_API_KEY`, `PINECONE_API_KEY`, Firebase Admin key) are server-only.
 Only `NEXT_PUBLIC_FIREBASE_*` values reach the browser, and those are public by design.
 
 Admins are listed in **two places that must stay in sync**: `src/lib/adminConfig.ts` and `firestore.rules`.
@@ -41,5 +41,6 @@ Admins are listed in **two places that must stay in sync**: `src/lib/adminConfig
 
 ## AI model
 
-Defaults to `gemini-4-hydrogen`. Set `GEMINI_MODEL` to switch (e.g. `gemini-4-argon` for deeper reasoning)
-without changing code.
+AI feedback and ideal solutions use OpenAI's `gpt-6-luna` through the Responses API
+(`src/lib/server/ai.ts`); feedback is returned as strict JSON (Structured Outputs). Set `OPENAI_MODEL`
+to switch models, and optionally `OPENAI_FALLBACK_MODELS`, without changing code.

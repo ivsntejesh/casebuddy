@@ -1,42 +1,44 @@
-// Server-only: Gemini client. The API key never leaves the server.
+// Server-only: OpenAI client for AI feedback and ideal solutions. The API key never leaves the server.
+import OpenAI from 'openai';
 
-// gemini-2.5-flash is deprecated; from 2026-12-01 Google reroutes it to a smaller model.
-// Override with GEMINI_MODEL (e.g. gemini-4-argon for deeper reasoning) without a code change.
-const DEFAULT_MODEL = 'gemini-4-hydrogen';
+// GPT-6 Luna: cheap, fast reasoning model. Override with OPENAI_MODEL without a code change.
+const DEFAULT_MODEL = 'gpt-6-luna';
 
-// Tried in order when the primary model is overloaded (503), rate-limited (429),
-// times out, or returns unusable output. Ends with a light model that stays available
-// under load. Override with a comma-separated GEMINI_FALLBACK_MODELS ("" disables).
-const DEFAULT_FALLBACK_MODELS = 'gemini-3.8-flash,gemini-3.5-flash-lite';
+// Tried in order after the primary model's attempts fail (overloaded, rate-limited, timed out,
+// or unusable output). Comma-separated OPENAI_FALLBACK_MODELS; empty by default.
+const DEFAULT_FALLBACK_MODELS = '';
 
 // Whole call must finish inside the API route's time limit (see `maxDuration` in the routes).
 const TOTAL_BUDGET_MS = 55_000;
-// Overloaded models sometimes hang for minutes before answering 503; don't wait that long.
-const ATTEMPT_TIMEOUT_MS = 15_000;
-const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+const ATTEMPT_TIMEOUT_MS = 20_000;
+const RETRYABLE_STATUS = new Set([408, 409, 429, 500, 502, 503, 504]);
 
-// Reasoning models spend output tokens on hidden "thoughts" before answering
-// (seen: ~600 thought tokens for ~220 answer tokens). Leave plenty of room so the
-// visible answer isn't cut off — the cause of the old half-written feedback.
+// Reasoning tokens count against max_output_tokens. Leave plenty of room so the
+// visible answer isn't cut off (a cut-off answer is retried, never shown).
 const FEEDBACK_MAX_TOKENS = 8192;
 const ANALYSIS_MAX_TOKENS = 12288;
 
-const SAFETY_SETTINGS = [
-  'HARM_CATEGORY_HARASSMENT',
-  'HARM_CATEGORY_HATE_SPEECH',
-  'HARM_CATEGORY_SEXUALLY_EXPLICIT',
-  'HARM_CATEGORY_DANGEROUS_CONTENT',
-].map((category) => ({ category, threshold: 'BLOCK_MEDIUM_AND_ABOVE' }));
+type Effort = 'low' | 'medium' | 'high';
 
 /** A failure worth trying again (possibly on another model). */
 class RetryableError extends Error {}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+let client: OpenAI | null = null;
+function getClient(): OpenAI {
+  if (!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is not configured');
+  // Retries are handled below (they must fit the route's time budget), so the SDK's are off.
+  client ??= new OpenAI({ apiKey: process.env.OPENAI_API_KEY, maxRetries: 0 });
+  return client;
+}
+
 interface GenerateOptions<T> {
   maxOutputTokens: number;
-  /** Gemini responseSchema; when set, the model must return JSON matching it. */
-  responseSchema?: object;
+  /** How hard the model thinks before answering. */
+  effort: Effort;
+  /** JSON Schema; when set, the model must return JSON matching it (Structured Outputs). */
+  jsonSchema?: { name: string; schema: Record<string, unknown> };
   /** Turns raw text into the result, or throws RetryableError if it's unusable. */
   parse: (text: string) => T;
   /** Per-attempt timeout; long answers need more than the default. */
@@ -44,16 +46,15 @@ interface GenerateOptions<T> {
 }
 
 async function generate<T>(prompt: string, options: GenerateOptions<T>): Promise<T> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY is not configured');
+  const openai = getClient();
 
-  const primary = process.env.GEMINI_MODEL || DEFAULT_MODEL;
-  const fallbacks = (process.env.GEMINI_FALLBACK_MODELS ?? DEFAULT_FALLBACK_MODELS)
+  const primary = process.env.OPENAI_MODEL || DEFAULT_MODEL;
+  const fallbacks = (process.env.OPENAI_FALLBACK_MODELS ?? DEFAULT_FALLBACK_MODELS)
     .split(',')
     .map((m) => m.trim())
     .filter((m) => m && m !== primary);
-  // Primary gets one retry; each fallback gets one try.
-  const plan = [primary, primary, ...fallbacks];
+  // Primary gets two retries; each fallback gets one try.
+  const plan = [primary, primary, primary, ...fallbacks];
 
   const deadline = Date.now() + TOTAL_BUDGET_MS;
   let lastError: unknown;
@@ -63,86 +64,86 @@ async function generate<T>(prompt: string, options: GenerateOptions<T>): Promise
     if (remaining < 3_000) break;
     try {
       const timeout = Math.min(options.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS, remaining);
-      const text = await callModel(plan[i], apiKey, prompt, options, timeout);
+      const text = await callModel(openai, plan[i], prompt, options, timeout);
       return options.parse(text);
     } catch (err) {
       lastError = err;
       if (!(err instanceof RetryableError)) throw err;
-      console.warn(`Gemini ${plan[i]} attempt failed (${err.message}); ${i + 1 < plan.length ? 'retrying' : 'giving up'}`);
-      if (i + 1 < plan.length && plan[i + 1] === plan[i]) await sleep(1_500);
+      console.warn(`OpenAI ${plan[i]} attempt failed (${err.message}); ${i + 1 < plan.length ? 'retrying' : 'giving up'}`);
+      if (i + 1 < plan.length && plan[i + 1] === plan[i]) await sleep(1_500 * (i + 1));
     }
   }
 
-  console.error('Gemini: all attempts failed', lastError);
+  console.error('OpenAI: all attempts failed', lastError);
   throw new Error('The AI service is busy right now. Please try again in a minute.');
 }
 
 async function callModel(
+  openai: OpenAI,
   model: string,
-  apiKey: string,
   prompt: string,
   options: GenerateOptions<unknown>,
   timeoutMs: number
 ): Promise<string> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-
-  const generationConfig: Record<string, unknown> = {
-    temperature: 0.7,
-    maxOutputTokens: options.maxOutputTokens,
-  };
-  if (options.responseSchema) {
-    generationConfig.responseMimeType = 'application/json';
-    generationConfig.responseSchema = options.responseSchema;
-  }
-
-  let response: Response;
+  let response: OpenAI.Responses.Response;
   try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // Header instead of ?key= so the key doesn't end up in URL logs.
-        'x-goog-api-key': apiKey,
+    response = await openai.responses.create(
+      {
+        model,
+        input: prompt,
+        max_output_tokens: options.maxOutputTokens,
+        reasoning: { effort: options.effort },
+        // Don't keep requests on OpenAI's side for later retrieval; we never need them.
+        store: false,
+        ...(options.jsonSchema && {
+          text: {
+            format: {
+              type: 'json_schema' as const,
+              name: options.jsonSchema.name,
+              schema: options.jsonSchema.schema,
+              strict: true,
+            },
+          },
+        }),
       },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig,
-        safetySettings: SAFETY_SETTINGS,
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+      { timeout: timeoutMs }
+    );
   } catch (err) {
-    // Timeout or network failure: worth another attempt.
-    throw new RetryableError(err instanceof Error ? err.name : 'network error');
+    // Timeouts and network failures (APIConnectionError) are worth another attempt.
+    if (err instanceof OpenAI.APIConnectionError) throw new RetryableError(err.name);
+    if (err instanceof OpenAI.APIError) {
+      // Out of credits also comes back as 429, but retrying can't help.
+      if (err.code === 'insufficient_quota' || err.type === 'insufficient_quota' || err.code === 'credit_balance_exhausted') {
+        console.error(`OpenAI ${model}: account has no credits (${err.message})`);
+        throw new Error('The AI service is unavailable right now. Please try again later.');
+      }
+      if (err.status !== undefined && RETRYABLE_STATUS.has(err.status)) {
+        throw new RetryableError(`HTTP ${err.status}`);
+      }
+      console.error(`OpenAI ${model} error ${err.status}:`, err.message);
+      throw new Error(`AI service error (${err.status ?? 'unknown'})`);
+    }
+    throw err;
   }
 
-  if (!response.ok) {
-    const body = await response.text();
-    if (RETRYABLE_STATUS.has(response.status)) throw new RetryableError(`HTTP ${response.status}`);
-    console.error(`Gemini ${model} error ${response.status}:`, body);
-    throw new Error(`AI service error (${response.status})`);
+  if (response.status === 'incomplete') {
+    if (response.incomplete_details?.reason === 'content_filter') {
+      throw new Error('AI response was blocked. Please try again.');
+    }
+    // A cut-off answer is exactly the "half feedback" bug: never accept it.
+    throw new RetryableError(`response incomplete (${response.incomplete_details?.reason ?? 'unknown'})`);
   }
+  if (response.status !== 'completed') throw new RetryableError(`response status ${response.status}`);
 
-  const data = await response.json();
-  const candidate = data?.candidates?.[0];
-  if (!candidate) throw new RetryableError('no candidate returned');
-  if (candidate.finishReason === 'SAFETY' || candidate.finishReason === 'RECITATION') {
-    throw new Error('AI response was blocked. Please try again.');
-  }
-  // A cut-off answer is exactly the "half feedback" bug — never accept it.
-  if (candidate.finishReason === 'MAX_TOKENS') throw new RetryableError('response truncated (MAX_TOKENS)');
+  const refused = response.output.some(
+    (item) => item.type === 'message' && item.content.some((part) => part.type === 'refusal')
+  );
+  if (refused) throw new Error('AI response was blocked. Please try again.');
 
-  // Reasoning models may return "thought" parts; keep only the answer text.
-  const text = (candidate.content?.parts ?? [])
-    .filter((p: any) => typeof p.text === 'string' && !p.thought)
-    .map((p: any) => p.text)
-    .join('')
-    .trim();
-
+  const text = response.output_text.trim();
   if (!text) throw new RetryableError('empty response');
   return text;
 }
-
 // ---------------------------------------------------------------------------
 // Ideal solution (admin "Generate ideal solution")
 // The answer a top candidate would actually deliver — not advice on how to approach it.
@@ -204,6 +205,7 @@ ${description}`;
 
   return generate(prompt, {
     maxOutputTokens: ANALYSIS_MAX_TOKENS,
+    effort: 'medium',
     attemptTimeoutMs: 40_000,
     parse: (text) => {
       // Every section must be present, otherwise try again.
@@ -225,9 +227,10 @@ export interface FeedbackBuckets {
   frameworks: string[];
 }
 
-const stringList = { type: 'ARRAY', items: { type: 'STRING' } };
+const stringList = { type: 'array', items: { type: 'string' } };
+// Strict Structured Outputs: every property required, no extras.
 const FEEDBACK_SCHEMA = {
-  type: 'OBJECT',
+  type: 'object',
   properties: {
     strengths: stringList,
     improvements: stringList,
@@ -235,7 +238,7 @@ const FEEDBACK_SCHEMA = {
     frameworks: stringList,
   },
   required: ['strengths', 'improvements', 'missing', 'frameworks'],
-  propertyOrdering: ['strengths', 'improvements', 'missing', 'frameworks'],
+  additionalProperties: false,
 };
 
 const BUCKETS: (keyof FeedbackBuckets)[] = ['strengths', 'improvements', 'missing', 'frameworks'];
@@ -289,7 +292,8 @@ Every field must contain at least one point. Be encouraging but constructive. Pl
 
   return generate(prompt, {
     maxOutputTokens: FEEDBACK_MAX_TOKENS,
-    responseSchema: FEEDBACK_SCHEMA,
+    effort: 'low',
+    jsonSchema: { name: 'answer_feedback', schema: FEEDBACK_SCHEMA },
     parse: parseFeedbackJson,
   });
 }

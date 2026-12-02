@@ -5,7 +5,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '../../../lib/server/firebaseAdmin';
 import { requireAdmin, requireMethod, sendError, HttpError } from '../../../lib/server/apiAuth';
-import { generateIdealSolution, IDEAL_SOLUTION_FORMAT } from '../../../lib/server/gemini';
+import { generateIdealSolution, IDEAL_SOLUTION_FORMAT } from '../../../lib/server/ai';
 
 const AI_USER_ID = 'ai-assistant';
 

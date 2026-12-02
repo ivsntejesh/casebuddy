@@ -5,7 +5,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '../../../lib/server/firebaseAdmin';
 import { requireMethod, requireUser, sendError, HttpError } from '../../../lib/server/apiAuth';
-import { generateAnswerFeedback, feedbackToMarkdown } from '../../../lib/server/gemini';
+import { generateAnswerFeedback, feedbackToMarkdown } from '../../../lib/server/ai';
 import { isFeedbackComplete } from '../../../lib/feedbackParser';
 
 const DAILY_LIMIT = 3;
