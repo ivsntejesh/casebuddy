@@ -9,7 +9,7 @@ import { ArrowRight, Bot, CheckCircle2, Circle, MessageSquare, Search, X } from 
 import { useAuth } from '../hooks/useAuth';
 import { db } from '../lib/firebase';
 import { Answer, Question } from '../types';
-import { capitalize, difficultyStyle, formatDate, typeStyle } from './CaseWorkspace';
+import { CaseTags, PageHeader, TodayBadge, capitalize, formatDate } from './ui';
 
 const AI_USER_ID = 'ai-assistant';
 
@@ -109,14 +109,10 @@ export default function PastQuestions() {
 
   return (
     <div className="mx-auto max-w-4xl">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-3xl font-bold text-gray-900">Past cases</h1>
-          <p className="mt-1 text-gray-600">
-            {loading ? 'Loading…' : `You've solved ${solvedCount} of ${cases.length} cases.`}
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        title="Past cases"
+        subtitle={loading ? 'Loading…' : `You've solved ${solvedCount} of ${cases.length} cases.`}
+      />
 
       {/* Filters: one row above the list */}
       <div className="mb-4 space-y-3">
@@ -206,8 +202,8 @@ export default function PastQuestions() {
                       <h2 className="font-semibold text-gray-900 group-hover:text-blue-700">
                         {c.title}
                         {c.isActive && (
-                          <span className="ml-2 rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-2 py-0.5 align-middle text-[10px] font-bold uppercase tracking-wide text-white">
-                            Today
+                          <span className="ml-2 align-middle">
+                            <TodayBadge />
                           </span>
                         )}
                       </h2>
@@ -218,12 +214,7 @@ export default function PastQuestions() {
                     </div>
                     <p className="mt-1 line-clamp-2 text-sm text-gray-600">{c.description}</p>
                     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                      <span className={`rounded-full px-2 py-0.5 font-medium ring-1 ${typeStyle[c.type] || ''}`}>
-                        {capitalize(c.type)}
-                      </span>
-                      <span className={`rounded-full px-2 py-0.5 font-medium ring-1 ${difficultyStyle[c.difficulty] || ''}`}>
-                        {capitalize(c.difficulty)}
-                      </span>
+                      <CaseTags type={c.type} difficulty={c.difficulty} />
                       <span className="inline-flex items-center gap-1 text-gray-500">
                         <MessageSquare className="h-3.5 w-3.5" />
                         {c.solutions} solution{c.solutions === 1 ? '' : 's'}
