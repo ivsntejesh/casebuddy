@@ -1,782 +1,427 @@
-// src/components/UserProfile.tsx
-
-import { useState, useEffect } from 'react';
+// Profile: who you are, how far you've got through the cases, and every solution you've written,
+// each linking to its case page (/case/[id]) where the full AI review and community answers live.
+//
+// Numbers are computed from the source collections each visit, so they can't drift:
+//  - "Cases solved" counts distinct cases, out of all cases posted.
+//  - "Peer upvotes" leaves out upvotes you gave your own solutions.
+//  - "AI reviews" counts reviews whose solution still exists.
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { collection, getDocs, orderBy, query, where } from 'firebase/firestore';
+import { ArrowRight, Calendar, CheckCircle2, Flame, Mail, MessageSquare, Shield, Sparkles, ThumbsUp } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { db } from '../lib/firebase';
 import { feedbackService } from '../lib/feedbackService';
-import { 
-  collection, 
-  query, 
-  where, 
-  getDocs,
-  orderBy
-} from 'firebase/firestore';
-import { Answer } from '../types';
+import { normalizeFeedback } from '../lib/feedbackParser';
+import { isUserAdmin } from '../lib/adminConfig';
+import { Answer, Question } from '../types';
 import { AIFeedback } from '../types/feedback';
-import { 
-  User, 
-  Mail, 
-  Calendar, 
-  TrendingUp, 
-  CheckCircle,
-  Sparkles,
-  BookOpen,
-  Target,
-  Award,
-  ChevronRight,
-  ExternalLink
-} from 'lucide-react';
+import { capitalize, difficultyStyle, formatDate, typeStyle } from './CaseWorkspace';
+
+interface SolutionRow {
+  answer: Answer;
+  question?: Question;
+  peerUpvotes: number;
+  feedback?: AIFeedback;
+}
+
+const toDate = (value: any): Date | null => {
+  if (!value) return null;
+  const d = value?.toDate ? value.toDate() : new Date(value);
+  return isNaN(d.getTime()) ? null : d;
+};
+
+// Local calendar day, so a solution at 11pm and one at 1am the next day count as two days.
+const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+
+/** Current and longest runs of consecutive days with at least one submission. */
+function computeStreaks(dates: Date[]): { current: number; longest: number } {
+  const days = new Set(dates.map(dayKey));
+  if (days.size === 0) return { current: 0, longest: 0 };
+
+  const sorted = Array.from(new Set(dates.map((d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()))).sort(
+    (a, b) => a - b
+  );
+  let longest = 1;
+  let run = 1;
+  for (let i = 1; i < sorted.length; i++) {
+    // Compare calendar days, not milliseconds, so DST changes don't break a run.
+    const prev = new Date(sorted[i - 1]);
+    prev.setDate(prev.getDate() + 1);
+    run = prev.getTime() === sorted[i] ? run + 1 : 1;
+    longest = Math.max(longest, run);
+  }
+
+  // The current streak survives until the end of today: if you solved yesterday, it's still alive.
+  const cursor = new Date();
+  if (!days.has(dayKey(cursor))) cursor.setDate(cursor.getDate() - 1);
+  let current = 0;
+  while (days.has(dayKey(cursor))) {
+    current++;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return { current, longest };
+}
+
+const initials = (name?: string | null) =>
+  (name || 'U')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
 
 export default function UserProfile() {
   const { user } = useAuth();
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'overview' | 'answers' | 'feedback'>('overview');
-  const [userAnswers, setUserAnswers] = useState<Answer[]>([]);
-  const [feedbackHistory, setFeedbackHistory] = useState<AIFeedback[]>([]);
-  const [stats, setStats] = useState({
-    totalAnswers: 0,
-    totalUpvotes: 0,
-    totalFeedbacks: 0,
-    averageUpvotes: 0
-  });
+  const [error, setError] = useState(false);
+  const [answers, setAnswers] = useState<Answer[]>([]);
+  const [questions, setQuestions] = useState<Question[]>([]);
+  const [feedback, setFeedback] = useState<AIFeedback[]>([]);
+  const [photoFailed, setPhotoFailed] = useState(false);
 
   useEffect(() => {
-    if (user) {
-      fetchUserData();
-    }
+    if (!user) return;
+    (async () => {
+      try {
+        const [answersSnap, questionsSnap, feedbackDocs] = await Promise.all([
+          getDocs(query(collection(db, 'answers'), where('userId', '==', user.uid), orderBy('createdAt', 'desc'))),
+          getDocs(query(collection(db, 'questions'), orderBy('datePosted', 'desc'))),
+          feedbackService.getUserFeedbackHistory(user.uid),
+        ]);
+        setAnswers(answersSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Answer));
+        setQuestions(questionsSnap.docs.map((d) => ({ id: d.id, ...d.data() }) as Question));
+        setFeedback(feedbackDocs);
+      } catch (err) {
+        console.error('Error loading profile:', err);
+        setError(true);
+      } finally {
+        setLoading(false);
+      }
+    })();
   }, [user]);
 
-  const fetchUserData = async () => {
-    if (!user) return;
+  const data = useMemo(() => {
+    const questionById = new Map(questions.map((q) => [q.id, q]));
+    const feedbackByAnswer = new Map(feedback.map((f) => [f.answerId, f]));
 
-    try {
-      // Fetch user's answers
-      const answersRef = collection(db, 'answers');
-      const answersQuery = query(
-        answersRef,
-        where('userId', '==', user.uid),
-        orderBy('createdAt', 'desc')
-      );
-      const answersSnapshot = await getDocs(answersQuery);
-      const answers = answersSnapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as Answer[];
+    const rows: SolutionRow[] = answers.map((answer) => ({
+      answer,
+      question: questionById.get(answer.questionId),
+      peerUpvotes: (answer.upvotedBy || []).filter((id) => id !== user?.uid).length,
+      feedback: feedbackByAnswer.get(answer.id),
+    }));
 
-      setUserAnswers(answers);
-
-      // Fetch feedback history
-      const feedbacks = await feedbackService.getUserFeedbackHistory(user.uid);
-      
-      // Re-parse feedback that needs it
-      const parsedFeedbacks = feedbacks.map(feedback => {
-        const needsReparsing = 
-          (!feedback.feedback.strengths || 
-           feedback.feedback.strengths.length === 0 ||
-           feedback.feedback.strengths[0] === 'STRENGTHS');
-        
-        if (needsReparsing && feedback.feedback.content) {
-          console.log('🔄 Re-parsing feedback in profile:', feedback.id);
-          const reparsed = parseExistingFeedback(feedback.feedback.content);
-          return {
-            ...feedback,
-            feedback: {
-              ...feedback.feedback,
-              ...reparsed
-            }
-          };
-        }
-        
-        return feedback;
+    const solvedIds = new Set(rows.filter((r) => r.question).map((r) => r.answer.questionId));
+    const breakdown = (key: 'type' | 'difficulty', values: string[]) =>
+      values.map((value) => {
+        const pool = questions.filter((q) => q[key] === value);
+        return { value, total: pool.length, solved: pool.filter((q) => solvedIds.has(q.id)).length };
       });
-      
-      setFeedbackHistory(parsedFeedbacks);
 
-      // Calculate stats
-      const totalUpvotes = answers.reduce((sum, answer) => sum + answer.upvotes, 0);
-      setStats({
-        totalAnswers: answers.length,
-        totalUpvotes,
-        totalFeedbacks: parsedFeedbacks.length,
-        averageUpvotes: answers.length > 0 ? Math.round(totalUpvotes / answers.length) : 0
-      });
-    } catch (error) {
-      console.error('Error fetching user data:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+    const today = questions.find((q) => q.isActive);
 
-  // Helper function to re-parse existing feedback content
-  const parseExistingFeedback = (content: string) => {
-    const result: any = {};
+    return {
+      rows,
+      solved: solvedIds.size,
+      totalCases: questions.length,
+      peerUpvotes: rows.reduce((sum, r) => sum + r.peerUpvotes, 0),
+      reviewed: rows.filter((r) => r.feedback).length,
+      streak: computeStreaks(answers.map((a) => toDate(a.createdAt)).filter((d): d is Date => !!d)),
+      byType: breakdown('type', ['consulting', 'product']),
+      byDifficulty: breakdown('difficulty', ['easy', 'medium', 'hard']),
+      today,
+      todaySolved: !!today && solvedIds.has(today.id),
+      unsolved: questions.length - solvedIds.size,
+    };
+  }, [answers, questions, feedback, user?.uid]);
 
-    const strengthsMatch = content.match(/(?:###\s*)?(?:1\.\s*)?STRENGTHS?\s*\*?\*?[\s\S]*?(?=(?:###\s*)?(?:2\.|###\s*2\.|$))/i);
-    if (strengthsMatch) {
-      result.strengths = extractBulletPoints(strengthsMatch[0]);
-    }
+  if (!user) return null;
 
-    const improvementsMatch = content.match(/(?:###\s*)?(?:2\.\s*)?AREAS?\s+FOR\s+IMPROVEMENT[\s\S]*?(?=(?:###\s*)?(?:3\.|###\s*3\.|$))/i);
-    if (improvementsMatch) {
-      result.improvements = extractBulletPoints(improvementsMatch[0]);
-    }
-
-    const missingMatch = content.match(/(?:###\s*)?(?:3\.\s*)?MISSING\s+CONSIDERATIONS?[\s\S]*?(?=(?:###\s*)?(?:4\.|###\s*4\.|$))/i);
-    if (missingMatch) {
-      result.missing = extractBulletPoints(missingMatch[0]);
-    }
-
-    const frameworksMatch = content.match(/(?:###\s*)?(?:4\.\s*)?FRAMEWORK\s+SUGGESTIONS?[\s\S]*?$/i);
-    if (frameworksMatch) {
-      result.frameworks = extractBulletPoints(frameworksMatch[0]);
-    }
-
-    return result;
-  };
-
-  const extractBulletPoints = (text: string): string[] => {
-    const lines = text.split('\n')
-      .map(line => line.trim())
-      .filter(line => {
-        return line.match(/^[\*\-\•]\s+\*?\*?/) || line.match(/^\d+\.\s+/) || line.match(/^\*\*[^*]+\*\*/);
-      })
-      .map(line => {
-        return line
-          .replace(/^[\*\-\•]\s+/, '')
-          .replace(/^\d+\.\s+/, '')
-          .replace(/^\*\*([^*]+)\*\*:?\s*/, '$1: ')
-          .replace(/\*\*/g, '')
-          .trim();
-      })
-      .filter(line => {
-        return line.length > 0 && 
-               !line.match(/^(?:STRENGTHS?|AREAS?\s+FOR\s+IMPROVEMENT|MISSING\s+CONSIDERATIONS?|FRAMEWORK\s+SUGGESTIONS?)$/i);
-      });
-    
-    return lines.length > 0 ? lines : [];
-  };
-
-  const formatDate = (date: any) => {
-    if (!date) return '';
-    try {
-      return new Date(date.toDate ? date.toDate() : date).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric'
-      });
-    } catch (error) {
-      return '';
-    }
-  };
-
-  const formatDateTime = (date: any) => {
-    if (!date) return '';
-    try {
-      return new Date(date.toDate ? date.toDate() : date).toLocaleString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit'
-      });
-    } catch (error) {
-      return '';
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="text-center py-8">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto mb-4"></div>
-        <p className="text-gray-600">Loading your profile...</p>
-      </div>
-    );
-  }
+  const joined = toDate(user.metadata?.creationTime);
+  const isAdmin = isUserAdmin(user.email);
+  const pct = data.totalCases ? Math.round((data.solved / data.totalCases) * 100) : 0;
 
   return (
-    <div className="max-w-6xl mx-auto">
-      {/* Profile Header */}
-      <div className="bg-white rounded-lg shadow-sm p-8 mb-8">
-        <div className="flex items-start justify-between">
-          <div className="flex items-center space-x-6">
-            <div className="w-20 h-20 bg-gradient-to-br from-blue-500 to-purple-500 rounded-full flex items-center justify-center text-white text-2xl font-bold">
-              {user?.displayName?.charAt(0) || 'U'}
-            </div>
-            <div>
-              <h1 className="text-3xl font-bold text-gray-900 mb-2">
-                {user?.displayName || 'User'}
-              </h1>
-              <div className="flex items-center space-x-4 text-gray-600">
-                <div className="flex items-center space-x-1">
-                  <Mail className="w-4 h-4" />
-                  <span className="text-sm">{user?.email}</span>
-                </div>
-                <div className="flex items-center space-x-1">
-                  <Calendar className="w-4 h-4" />
-                  <span className="text-sm">
-                    Joined {formatDate(user?.metadata?.creationTime)}
-                  </span>
-                </div>
-              </div>
-            </div>
+    <div className="mx-auto max-w-4xl space-y-6">
+      {/* Identity */}
+      <section className="flex flex-wrap items-center gap-5 rounded-xl border border-gray-100 bg-white p-6 shadow-sm">
+        {user.photoURL && !photoFailed ? (
+          <img
+            src={user.photoURL}
+            alt=""
+            referrerPolicy="no-referrer"
+            onError={() => setPhotoFailed(true)}
+            className="h-16 w-16 rounded-full object-cover"
+          />
+        ) : (
+          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 to-purple-500 text-xl font-bold text-white">
+            {initials(user.displayName)}
+          </div>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-gray-900">{user.displayName || 'Your profile'}</h1>
+            {isAdmin && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-gray-900 px-2 py-0.5 text-xs font-medium text-white">
+                <Shield className="h-3 w-3" /> Admin
+              </span>
+            )}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-600">
+            <span className="inline-flex items-center gap-1.5">
+              <Mail className="h-4 w-4" /> {user.email}
+            </span>
+            {joined && (
+              <span className="inline-flex items-center gap-1.5">
+                <Calendar className="h-4 w-4" /> Member since{' '}
+                {joined.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+              </span>
+            )}
           </div>
         </div>
+      </section>
+
+      {loading ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="h-28 animate-pulse rounded-xl bg-gray-100" />
+            ))}
+          </div>
+          <div className="h-64 animate-pulse rounded-xl bg-gray-100" />
+        </div>
+      ) : error ? (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center text-red-800">
+          Couldn't load your profile. Please check your connection and refresh.
+        </div>
+      ) : (
+        <>
+          {/* Headline numbers */}
+          <section className="grid grid-cols-2 gap-4 md:grid-cols-4">
+            <Stat
+              icon={<CheckCircle2 className="h-5 w-5 text-emerald-500" />}
+              value={`${data.solved}`}
+              suffix={`/ ${data.totalCases}`}
+              label="Cases solved"
+            >
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-gray-100">
+                <div className="h-full rounded-full bg-emerald-500" style={{ width: `${pct}%` }} />
+              </div>
+            </Stat>
+            <Stat
+              icon={<Flame className={`h-5 w-5 ${data.streak.current ? 'text-orange-500' : 'text-gray-300'}`} />}
+              value={`${data.streak.current}`}
+              suffix={data.streak.current === 1 ? 'day' : 'days'}
+              label="Current streak"
+              hint={`Longest: ${data.streak.longest} ${data.streak.longest === 1 ? 'day' : 'days'}`}
+            />
+            <Stat
+              icon={<ThumbsUp className="h-5 w-5 text-blue-500" />}
+              value={`${data.peerUpvotes}`}
+              label="Peer upvotes"
+              hint="From other students"
+            />
+            <Stat
+              icon={<Sparkles className="h-5 w-5 text-purple-500" />}
+              value={`${data.reviewed}`}
+              suffix={`/ ${data.rows.length}`}
+              label="AI reviews"
+              hint="Solutions reviewed"
+            />
+          </section>
+
+          {/* What to do next */}
+          {data.today && !data.todaySolved ? (
+            <NextUp href="/" title="Today's case is waiting" detail={data.today.title} cta="Solve it" />
+          ) : data.unsolved > 0 ? (
+            <NextUp
+              href="/past-questions?status=unsolved"
+              title={data.todaySolved ? "You've solved today's case" : 'Keep practising'}
+              detail={`${data.unsolved} past case${data.unsolved === 1 ? '' : 's'} you haven't tried yet`}
+              cta="Browse unsolved"
+            />
+          ) : null}
+
+          {/* Coverage */}
+          {data.totalCases > 0 && (
+            <section className="grid gap-4 md:grid-cols-2">
+              <Breakdown title="By case type" items={data.byType} styles={typeStyle} />
+              <Breakdown title="By difficulty" items={data.byDifficulty} styles={difficultyStyle} />
+            </section>
+          )}
+
+          {/* Solutions */}
+          <section>
+            <div className="mb-2 flex items-end justify-between">
+              <h2 className="text-lg font-semibold text-gray-900">Your solutions</h2>
+              {data.rows.length > 0 && <span className="text-sm text-gray-500">Newest first</span>}
+            </div>
+            {data.rows.length === 0 ? (
+              <div className="rounded-xl border border-gray-100 bg-white p-10 text-center">
+                <MessageSquare className="mx-auto mb-3 h-10 w-10 text-gray-300" />
+                <p className="font-medium text-gray-900">No solutions yet</p>
+                <p className="mt-1 text-sm text-gray-600">Solve today's case to start building your track record.</p>
+                <Link href="/" className="mt-4 inline-block font-medium text-blue-600 hover:text-blue-700">
+                  Go to today's case →
+                </Link>
+              </div>
+            ) : (
+              <ul className="divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm">
+                {data.rows.map((row) => (
+                  <SolutionItem key={row.answer.id} row={row} />
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Stat({
+  icon,
+  value,
+  suffix,
+  label,
+  hint,
+  children,
+}: {
+  icon: React.ReactNode;
+  value: string;
+  suffix?: string;
+  label: string;
+  hint?: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm">
+      {icon}
+      <p className="mt-2 text-2xl font-bold text-gray-900">
+        {value}
+        {suffix && <span className="ml-1 text-sm font-medium text-gray-400">{suffix}</span>}
+      </p>
+      <p className="text-sm font-medium text-gray-700">{label}</p>
+      {hint && <p className="text-xs text-gray-500">{hint}</p>}
+      {children}
+    </div>
+  );
+}
+
+function NextUp({ href, title, detail, cta }: { href: string; title: string; detail: string; cta: string }) {
+  return (
+    <Link
+      href={href}
+      className="group flex items-center justify-between gap-4 rounded-xl border border-blue-100 bg-blue-50 p-4 transition hover:bg-blue-100/70"
+    >
+      <div className="min-w-0">
+        <p className="font-semibold text-blue-900">{title}</p>
+        <p className="truncate text-sm text-blue-800">{detail}</p>
       </div>
+      <span className="inline-flex flex-shrink-0 items-center gap-1 text-sm font-medium text-blue-700">
+        {cta} <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
+      </span>
+    </Link>
+  );
+}
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
-        <div className="bg-white rounded-lg shadow-sm p-6">
-          <div className="flex items-center justify-between mb-2">
-            <CheckCircle className="w-8 h-8 text-blue-500" />
-          </div>
-          <p className="text-3xl font-bold text-gray-900">{stats.totalAnswers}</p>
-          <p className="text-sm text-gray-600">Solutions Submitted</p>
-        </div>
-
-        <div className="bg-white rounded-lg shadow-sm p-6">
-          <div className="flex items-center justify-between mb-2">
-            <TrendingUp className="w-8 h-8 text-green-500" />
-          </div>
-          <p className="text-3xl font-bold text-gray-900">{stats.totalUpvotes}</p>
-          <p className="text-sm text-gray-600">Total Upvotes</p>
-        </div>
-
-        <div className="bg-white rounded-lg shadow-sm p-6">
-          <div className="flex items-center justify-between mb-2">
-            <Sparkles className="w-8 h-8 text-purple-500" />
-          </div>
-          <p className="text-3xl font-bold text-gray-900">{stats.totalFeedbacks}</p>
-          <p className="text-sm text-gray-600">AI Feedbacks</p>
-        </div>
-
-        <div className="bg-white rounded-lg shadow-sm p-6">
-          <div className="flex items-center justify-between mb-2">
-            <Award className="w-8 h-8 text-yellow-500" />
-          </div>
-          <p className="text-3xl font-bold text-gray-900">{stats.averageUpvotes}</p>
-          <p className="text-sm text-gray-600">Avg Upvotes</p>
-        </div>
-      </div>
-
-      {/* Tabs */}
-      <div className="bg-white rounded-lg shadow-sm mb-8">
-        <div className="border-b border-gray-200">
-          <nav className="flex space-x-8 px-6" aria-label="Tabs">
-            <button
-              onClick={() => setActiveTab('overview')}
-              className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
-                activeTab === 'overview'
-                  ? 'border-blue-500 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-              }`}
-            >
-              <div className="flex items-center space-x-2">
-                <User className="w-4 h-4" />
-                <span>Overview</span>
-              </div>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('answers')}
-              className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
-                activeTab === 'answers'
-                  ? 'border-blue-500 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-              }`}
-            >
-              <div className="flex items-center space-x-2">
-                <BookOpen className="w-4 h-4" />
-                <span>My Answers ({userAnswers.length})</span>
-              </div>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('feedback')}
-              className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
-                activeTab === 'feedback'
-                  ? 'border-blue-500 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-              }`}
-            >
-              <div className="flex items-center space-x-2">
-                <Sparkles className="w-4 h-4" />
-                <span>AI Feedback History ({feedbackHistory.length})</span>
-              </div>
-            </button>
-          </nav>
-        </div>
-
-        {/* Tab Content */}
-        <div className="p-6">
-          {/* Overview Tab */}
-          {activeTab === 'overview' && (
-            <div className="space-y-6">
-              <div>
-                <h3 className="text-lg font-semibold text-gray-900 mb-4">Recent Activity</h3>
-                {userAnswers.length === 0 ? (
-                  <div className="text-center py-8 text-gray-500">
-                    <Target className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                    <p>No activity yet. Start by answering a case study!</p>
-                    <a
-                      href="/"
-                      className="inline-block mt-4 text-blue-600 hover:text-blue-700 font-medium"
-                    >
-                      Go to Today's Challenge →
-                    </a>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {userAnswers.slice(0, 5).map((answer) => (
-                      <div key={answer.id} className="flex items-center justify-between p-4 bg-gray-50 rounded-lg">
-                        <div>
-                          <p className="font-medium text-gray-900 line-clamp-1">
-                            Answered a case study
-                          </p>
-                          <p className="text-sm text-gray-500">
-                            {formatDate(answer.createdAt)} • {answer.upvotes} upvotes
-                          </p>
-                        </div>
-                        <ChevronRight className="w-5 h-5 text-gray-400" />
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="border-t border-gray-200 pt-6">
-                <h3 className="text-lg font-semibold text-gray-900 mb-4">Your Progress</h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                    <h4 className="font-semibold text-blue-900 mb-2">Keep Going! 🎯</h4>
-                    <p className="text-sm text-blue-700">
-                      You've submitted {stats.totalAnswers} solution{stats.totalAnswers !== 1 ? 's' : ''}. 
-                      {stats.totalAnswers < 10 && ' Try to reach 10 solutions!'}
-                    </p>
-                  </div>
-                  
-                  <div className="bg-purple-50 border border-purple-200 rounded-lg p-4">
-                    <h4 className="font-semibold text-purple-900 mb-2">AI Insights ✨</h4>
-                    <p className="text-sm text-purple-700">
-                      You've received {stats.totalFeedbacks} AI feedback{stats.totalFeedbacks !== 1 ? 's' : ''}.
-                      Use AI feedback to improve your case-solving skills!
-                    </p>
-                  </div>
-                </div>
-              </div>
+function Breakdown({
+  title,
+  items,
+  styles,
+}: {
+  title: string;
+  items: { value: string; total: number; solved: number }[];
+  styles: Record<string, string>;
+}) {
+  return (
+    <div className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm">
+      <h3 className="mb-3 text-sm font-semibold text-gray-900">{title}</h3>
+      <div className="space-y-3">
+        {items.map((item) => (
+          <div key={item.value}>
+            <div className="mb-1 flex items-center justify-between text-sm">
+              <span className={`rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${styles[item.value] || ''}`}>
+                {capitalize(item.value)}
+              </span>
+              <span className="text-gray-600">
+                {item.solved} / {item.total}
+              </span>
             </div>
-          )}
-
-          {/* Answers Tab */}
-          {activeTab === 'answers' && (
-            <div className="space-y-4">
-              {userAnswers.length === 0 ? (
-                <div className="text-center py-8 text-gray-500">
-                  <BookOpen className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                  <p>You haven't submitted any answers yet.</p>
-                </div>
-              ) : (
-                userAnswers.map((answer) => (
-                  <div key={answer.id} className="border border-gray-200 rounded-lg p-4 hover:border-blue-300 transition-colors">
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center space-x-2">
-                        <Calendar className="w-4 h-4 text-gray-500" />
-                        <span className="text-sm text-gray-600">
-                          {formatDate(answer.createdAt)}
-                        </span>
-                      </div>
-                      <div className="flex items-center space-x-2">
-                        <div className="flex items-center space-x-1 text-sm text-gray-600">
-                          <TrendingUp className="w-4 h-4" />
-                          <span>{answer.upvotes} upvotes</span>
-                        </div>
-                        <a
-                          href="/past-questions"
-                          className="text-sm text-blue-600 hover:text-blue-700 flex items-center space-x-1"
-                        >
-                          <span>View</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      </div>
-                    </div>
-                    <p className="text-gray-700 line-clamp-3 text-sm">
-                      {answer.content}
-                    </p>
-                  </div>
-                ))
-              )}
+            <div className="h-1.5 overflow-hidden rounded-full bg-gray-100">
+              <div
+                className="h-full rounded-full bg-gray-800"
+                style={{ width: `${item.total ? (item.solved / item.total) * 100 : 0}%` }}
+              />
             </div>
-          )}
-
-          {/* Feedback History Tab */}
-          {activeTab === 'feedback' && (
-            <div className="space-y-4">
-              {feedbackHistory.length === 0 ? (
-                <div className="text-center py-8 text-gray-500">
-                  <Sparkles className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                  <p className="mb-2">No AI feedback history yet.</p>
-                  <p className="text-sm">Request AI feedback on your answers to see them here!</p>
-                </div>
-              ) : (
-                feedbackHistory.map((feedback) => (
-                  <div key={feedback.id} className="border border-purple-200 rounded-lg p-4 bg-purple-50/30">
-                    <div className="flex items-start justify-between mb-3">
-                      <div className="flex-1">
-                        <h4 className="font-semibold text-gray-900 mb-1">
-                          {feedback.questionTitle}
-                        </h4>
-                        <div className="flex items-center space-x-3 text-sm text-gray-600">
-                          <div className="flex items-center space-x-1">
-                            <Calendar className="w-3 h-3" />
-                            <span>{formatDateTime(feedback.generatedAt)}</span>
-                          </div>
-                          <div className="flex items-center space-x-1">
-                            <Sparkles className="w-3 h-3 text-purple-600" />
-                            <span className="text-purple-600">AI Generated</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Feedback Summary */}
-                    <div className="mt-4 space-y-3">
-                      {feedback.feedback.strengths && feedback.feedback.strengths.length > 0 && (
-                        <div className="bg-white/80 rounded-lg p-3 border border-green-200">
-                          <h5 className="text-sm font-semibold text-green-900 mb-2">
-                            ✓ Strengths ({feedback.feedback.strengths.length})
-                          </h5>
-                          <ul className="text-xs text-gray-700 space-y-1">
-                            {feedback.feedback.strengths.slice(0, 2).map((strength, idx) => (
-                              <li key={idx} className="line-clamp-1">• {strength}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      {feedback.feedback.improvements && feedback.feedback.improvements.length > 0 && (
-                        <div className="bg-white/80 rounded-lg p-3 border border-orange-200">
-                          <h5 className="text-sm font-semibold text-orange-900 mb-2">
-                            → Areas for Improvement ({feedback.feedback.improvements.length})
-                          </h5>
-                          <ul className="text-xs text-gray-700 space-y-1">
-                            {feedback.feedback.improvements.slice(0, 2).map((improvement, idx) => (
-                              <li key={idx} className="line-clamp-1">• {improvement}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-
-                    <a
-                      href="/past-questions"
-                      className="inline-flex items-center space-x-1 text-sm text-blue-600 hover:text-blue-700 font-medium mt-4"
-                    >
-                      <span>View Full Feedback</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-        </div>
+          </div>
+        ))}
       </div>
     </div>
   );
 }
 
+function SolutionItem({ row }: { row: SolutionRow }) {
+  const { answer, question, peerUpvotes, feedback } = row;
+  const focus = feedback ? normalizeFeedback(feedback.feedback).improvements?.[0] : undefined;
 
-// import { useState, useEffect } from 'react';
-// import { useAuth } from '../hooks/useAuth';
-// import { db } from '../lib/firebase';
-// import { collection, query, where, getDocs, orderBy } from 'firebase/firestore';
-// import { Answer } from '../types';
-// import { Trophy, Calendar, Target, TrendingUp, BookOpen } from 'lucide-react';
+  const body = (
+    <>
+      <div className="flex items-start justify-between gap-3">
+        <h3 className="font-semibold text-gray-900 group-hover:text-blue-700">
+          {question?.title || 'Case no longer available'}
+        </h3>
+        <span className="flex flex-shrink-0 items-center gap-2 text-xs text-gray-500">
+          {formatDate(answer.createdAt)}
+          {question && (
+            <ArrowRight className="h-4 w-4 text-gray-300 transition group-hover:translate-x-0.5 group-hover:text-blue-600" />
+          )}
+        </span>
+      </div>
+      <p className="mt-1 line-clamp-2 text-sm text-gray-600">{answer.content}</p>
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+        {question && (
+          <>
+            <span className={`rounded-full px-2 py-0.5 font-medium ring-1 ${typeStyle[question.type] || ''}`}>
+              {capitalize(question.type)}
+            </span>
+            <span className={`rounded-full px-2 py-0.5 font-medium ring-1 ${difficultyStyle[question.difficulty] || ''}`}>
+              {capitalize(question.difficulty)}
+            </span>
+          </>
+        )}
+        <span className="inline-flex items-center gap-1 text-gray-500">
+          <ThumbsUp className="h-3.5 w-3.5" />
+          {peerUpvotes} peer upvote{peerUpvotes === 1 ? '' : 's'}
+        </span>
+        {feedback ? (
+          <span className="inline-flex items-center gap-1 text-purple-700">
+            <Sparkles className="h-3.5 w-3.5" /> AI reviewed
+          </span>
+        ) : (
+          <span className="text-gray-400">No AI review yet</span>
+        )}
+      </div>
+      {focus && (
+        <p className="mt-2 line-clamp-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          <span className="font-semibold">Work on: </span>
+          {focus}
+        </p>
+      )}
+    </>
+  );
 
-// interface UserStats {
-//   questionsSolved: number;
-//   totalUpvotes: number;
-//   averageUpvotes: number;
-//   streak: number;
-// }
-
-// export default function UserProfile() {
-//   const { user } = useAuth();
-//   const [userStats, setUserStats] = useState<UserStats>({
-//     questionsSolved: 0,
-//     totalUpvotes: 0,
-//     averageUpvotes: 0,
-//     streak: 0
-//   });
-//   const [userAnswers, setUserAnswers] = useState<Answer[]>([]);
-//   const [loading, setLoading] = useState(true);
-
-//   useEffect(() => {
-//     if (user) {
-//       fetchUserStats();
-//       fetchUserAnswers();
-//     }
-//   }, [user]);
-
-//   const fetchUserStats = async () => {
-//     if (!user) return;
-
-//     try {
-//       const answersRef = collection(db, 'answers');
-//       const q = query(answersRef, where('userId', '==', user.uid));
-//       const snapshot = await getDocs(q);
-      
-//       let totalUpvotes = 0;
-//       const answers = snapshot.docs.map(doc => doc.data() as Answer);
-      
-//       answers.forEach(answer => {
-//         totalUpvotes += answer.upvotes;
-//       });
-
-//       setUserStats({
-//         questionsSolved: answers.length,
-//         totalUpvotes,
-//         averageUpvotes: answers.length > 0 ? Math.round(totalUpvotes / answers.length * 10) / 10 : 0,
-//         streak: calculateStreak(answers)
-//       });
-//     } catch (error) {
-//       console.error('Error fetching user stats:', error);
-//     }
-//   };
-
-//   const fetchUserAnswers = async () => {
-//     if (!user) return;
-
-//     try {
-//       const answersRef = collection(db, 'answers');
-//       const q = query(
-//         answersRef, 
-//         where('userId', '==', user.uid),
-//         orderBy('createdAt', 'desc')
-//       );
-//       const snapshot = await getDocs(q);
-//       const answers = snapshot.docs.map(doc => ({
-//         id: doc.id,
-//         ...doc.data()
-//       })) as Answer[];
-      
-//       setUserAnswers(answers);
-//       setLoading(false);
-//     } catch (error) {
-//       console.error('Error fetching user answers:', error);
-//       setLoading(false);
-//     }
-//   };
-
-//   const calculateStreak = (answers: Answer[]): number => {
-//     // Simple streak calculation - consecutive days with submissions
-//     // This is a simplified version - you might want to implement more sophisticated logic
-//     return Math.min(answers.length, 7); // Cap at 7 for MVP
-//   };
-
-//   const formatDate = (date: any) => {
-//     if (!date) return '';
-//     try {
-//       return new Date(date.toDate()).toLocaleDateString();
-//     } catch (error) {
-//       return new Date(date).toLocaleDateString();
-//     }
-//   };
-
-//   const getInitials = (name: string | null | undefined): string => {
-//     if (!name) return 'U';
-//     return name.split(' ')
-//       .map(word => word.charAt(0))
-//       .join('')
-//       .toUpperCase()
-//       .slice(0, 2);
-//   };
-
-//   const getRankTitle = (questionsSolved: number, totalUpvotes: number): string => {
-//     if (questionsSolved >= 20 && totalUpvotes >= 50) return 'Case Master';
-//     if (questionsSolved >= 10 && totalUpvotes >= 20) return 'Senior Analyst';
-//     if (questionsSolved >= 5 && totalUpvotes >= 10) return 'Junior Consultant';
-//     if (questionsSolved >= 1) return 'Rising Star';
-//     return 'Newcomer';
-//   };
-
-//   if (loading) {
-//     return (
-//       <div className="text-center py-8">
-//         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto"></div>
-//         <p className="mt-4 text-gray-600">Loading your profile...</p>
-//       </div>
-//     );
-//   }
-
-//   return (
-//     <div className="max-w-4xl mx-auto">
-//       {/* Profile Header */}
-//       <div className="bg-gradient-to-r from-blue-500 to-purple-600 rounded-lg shadow-sm p-6 mb-6 text-white">
-//         <div className="flex items-center space-x-4 mb-4">
-//           <div className="w-20 h-20 bg-white bg-opacity-20 rounded-full flex items-center justify-center text-white font-bold text-2xl">
-//             {getInitials(user?.displayName)}
-//           </div>
-//           <div>
-//             <h1 className="text-3xl font-bold">{user?.displayName || 'Anonymous User'}</h1>
-//             <p className="text-blue-100 mb-2">{user?.email}</p>
-//             <span className="bg-white bg-opacity-20 px-3 py-1 rounded-full text-sm font-medium">
-//               {getRankTitle(userStats.questionsSolved, userStats.totalUpvotes)}
-//             </span>
-//           </div>
-//         </div>
-//       </div>
-
-//       {/* Stats Grid */}
-//       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-//         <div className="bg-white p-6 rounded-lg shadow-sm text-center">
-//           <div className="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center mx-auto mb-3">
-//             <Target className="w-6 h-6 text-blue-600" />
-//           </div>
-//           <p className="text-2xl font-bold text-gray-900 mb-1">{userStats.questionsSolved}</p>
-//           <p className="text-sm text-gray-600">Questions Solved</p>
-//         </div>
-        
-//         <div className="bg-white p-6 rounded-lg shadow-sm text-center">
-//           <div className="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center mx-auto mb-3">
-//             <Trophy className="w-6 h-6 text-green-600" />
-//           </div>
-//           <p className="text-2xl font-bold text-gray-900 mb-1">{userStats.totalUpvotes}</p>
-//           <p className="text-sm text-gray-600">Total Upvotes</p>
-//         </div>
-        
-//         <div className="bg-white p-6 rounded-lg shadow-sm text-center">
-//           <div className="w-12 h-12 bg-purple-100 rounded-lg flex items-center justify-center mx-auto mb-3">
-//             <TrendingUp className="w-6 h-6 text-purple-600" />
-//           </div>
-//           <p className="text-2xl font-bold text-gray-900 mb-1">{userStats.averageUpvotes}</p>
-//           <p className="text-sm text-gray-600">Avg. Upvotes</p>
-//         </div>
-        
-//         <div className="bg-white p-6 rounded-lg shadow-sm text-center">
-//           <div className="w-12 h-12 bg-orange-100 rounded-lg flex items-center justify-center mx-auto mb-3">
-//             <Calendar className="w-6 h-6 text-orange-600" />
-//           </div>
-//           <p className="text-2xl font-bold text-gray-900 mb-1">{userStats.streak}</p>
-//           <p className="text-sm text-gray-600">Day Streak</p>
-//         </div>
-//       </div>
-
-//       {/* Recent Answers */}
-//       <div className="bg-white rounded-lg shadow-sm p-6">
-//         <div className="flex items-center space-x-2 mb-6">
-//           <BookOpen className="w-5 h-5 text-gray-600" />
-//           <h2 className="text-xl font-bold text-gray-900">Your Recent Answers</h2>
-//           <span className="text-sm text-gray-500">({userAnswers.length} total)</span>
-//         </div>
-        
-//         {userAnswers.length === 0 ? (
-//           <div className="text-center py-12">
-//             <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
-//               <BookOpen className="w-8 h-8 text-gray-400" />
-//             </div>
-//             <h3 className="text-lg font-medium text-gray-900 mb-2">No answers yet</h3>
-//             <p className="text-gray-600 mb-4">Start solving cases to see your progress here!</p>
-//             <a 
-//               href="/" 
-//               className="inline-flex items-center px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition duration-200"
-//             >
-//               Solve Today's Case
-//             </a>
-//           </div>
-//         ) : (
-//           <div className="space-y-4">
-//             {userAnswers.slice(0, 5).map((answer, index) => (
-//               <div key={answer.id} className="border border-gray-200 rounded-lg p-4 hover:bg-gray-50 transition duration-200">
-//                 <div className="flex items-center justify-between mb-3">
-//                   <div className="flex items-center space-x-2">
-//                     <span className="text-sm font-medium text-gray-900">
-//                       Answer #{userAnswers.length - index}
-//                     </span>
-//                     <span className="text-sm text-gray-500">•</span>
-//                     <span className="text-sm text-gray-500">
-//                       {formatDate(answer.createdAt)}
-//                     </span>
-//                   </div>
-//                   <div className="flex items-center space-x-4">
-//                     <span className="flex items-center text-sm text-gray-600">
-//                       <Trophy className="w-4 h-4 mr-1" />
-//                       {answer.upvotes} upvotes
-//                     </span>
-//                     {answer.upvotes > 5 && (
-//                       <span className="bg-yellow-100 text-yellow-800 text-xs px-2 py-1 rounded-full">
-//                         Popular
-//                       </span>
-//                     )}
-//                   </div>
-//                 </div>
-//                 <p className="text-gray-700 line-clamp-3 leading-relaxed">
-//                   {answer.content}
-//                 </p>
-//                 {answer.content.length > 150 && (
-//                   <button className="mt-2 text-blue-600 text-sm hover:text-blue-800">
-//                     Read more →
-//                   </button>
-//                 )}
-//               </div>
-//             ))}
-            
-//             {userAnswers.length > 5 && (
-//               <div className="text-center pt-4">
-//                 <a 
-//                   href="/past-questions" 
-//                   className="text-blue-600 hover:text-blue-800 font-medium"
-//                 >
-//                   View all {userAnswers.length} answers →
-//                 </a>
-//               </div>
-//             )}
-//           </div>
-//         )}
-//       </div>
-
-//       {/* Achievement Section */}
-//       {userStats.questionsSolved > 0 && (
-//         <div className="mt-6 bg-white rounded-lg shadow-sm p-6">
-//           <h2 className="text-xl font-bold text-gray-900 mb-4">Achievements</h2>
-//           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-//             {userStats.questionsSolved >= 1 && (
-//               <div className="flex items-center space-x-3 p-3 bg-green-50 rounded-lg">
-//                 <div className="w-10 h-10 bg-green-500 rounded-full flex items-center justify-center">
-//                   <Target className="w-5 h-5 text-white" />
-//                 </div>
-//                 <div>
-//                   <p className="font-medium text-green-800">First Case Solved</p>
-//                   <p className="text-sm text-green-600">Welcome to CaseBuddy!</p>
-//                 </div>
-//               </div>
-//             )}
-            
-//             {userStats.questionsSolved >= 5 && (
-//               <div className="flex items-center space-x-3 p-3 bg-blue-50 rounded-lg">
-//                 <div className="w-10 h-10 bg-blue-500 rounded-full flex items-center justify-center">
-//                   <BookOpen className="w-5 h-5 text-white" />
-//                 </div>
-//                 <div>
-//                   <p className="font-medium text-blue-800">Problem Solver</p>
-//                   <p className="text-sm text-blue-600">Solved 5 cases</p>
-//                 </div>
-//               </div>
-//             )}
-            
-//             {userStats.totalUpvotes >= 10 && (
-//               <div className="flex items-center space-x-3 p-3 bg-purple-50 rounded-lg">
-//                 <div className="w-10 h-10 bg-purple-500 rounded-full flex items-center justify-center">
-//                   <Trophy className="w-5 h-5 text-white" />
-//                 </div>
-//                 <div>
-//                   <p className="font-medium text-purple-800">Community Favorite</p>
-//                   <p className="text-sm text-purple-600">10+ total upvotes</p>
-//                 </div>
-//               </div>
-//             )}
-//           </div>
-//         </div>
-//       )}
-//     </div>
-//   );
-// }
+  return (
+    <li>
+      {question ? (
+        <Link href={`/case/${question.id}`} className="group block p-4 transition hover:bg-gray-50 sm:p-5">
+          {body}
+        </Link>
+      ) : (
+        <div className="p-4 sm:p-5">{body}</div>
+      )}
+    </li>
+  );
+}
