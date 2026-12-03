@@ -12,13 +12,15 @@ import {
   ThumbsUp,
   ThumbsDown,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAIFeedback } from '../hooks/useAIFeedback';
 import { authedFetch } from '../lib/apiClient';
 
 interface AIFeedbackPanelProps {
   answerId: string;
   userAnswer: string;
+  /** Told whether complete feedback exists, whenever that changes. */
+  onFeedbackChange?: (hasFeedback: boolean) => void;
 }
 
 const BUCKETS = [
@@ -121,8 +123,13 @@ function resetTimeLabel() {
   return reset.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-export default function AIFeedbackPanel({ answerId, userAnswer }: AIFeedbackPanelProps) {
+export default function AIFeedbackPanel({ answerId, userAnswer, onFeedbackChange }: AIFeedbackPanelProps) {
   const { status, feedback, incomplete, error, remaining, elapsed, request } = useAIFeedback(answerId, userAnswer);
+  const hasFeedback = !!feedback && !incomplete;
+
+  useEffect(() => {
+    onFeedbackChange?.(hasFeedback);
+  }, [hasFeedback, onFeedbackChange]);
 
   const unlimited = remaining !== null && remaining >= 999;
   const limitReached = remaining === 0;

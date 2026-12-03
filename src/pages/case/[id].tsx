@@ -47,7 +47,7 @@ export default function CasePage() {
   const goBack = () => (window.history.length > 1 ? router.back() : router.push('/'));
 
   return (
-    <div className="mx-auto max-w-4xl">
+    <div className="mx-auto max-w-6xl">
       <Head>
         <title>{question ? `${question.title} · CaseBuddy` : 'Case · CaseBuddy'}</title>
       </Head>
