@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { collection, getDocs, orderBy, query, where } from 'firebase/firestore';
-import { ArrowRight, Calendar, CheckCircle2, Flame, Mail, MessageSquare, Shield, Sparkles, ThumbsUp } from 'lucide-react';
+import { ArrowRight, Calendar, CheckCircle2, Flame, Mail, MessageSquare, Shield, Sparkles, Target, ThumbsUp } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { db } from '../lib/firebase';
 import { feedbackService } from '../lib/feedbackService';
@@ -368,59 +368,67 @@ function SolutionItem({ row }: { row: SolutionRow }) {
   const focus = feedback ? normalizeFeedback(feedback.feedback).improvements?.[0] : undefined;
 
   const body = (
-    <>
-      <div className="flex items-start justify-between gap-3">
-        <h3 className="font-semibold text-gray-900 group-hover:text-blue-700">
+    <div className="flex items-start gap-4">
+      <div className="min-w-0 flex-1">
+        <h3 className="truncate font-semibold text-gray-900 group-hover:text-blue-700">
           {question?.title || 'Case no longer available'}
         </h3>
-        <span className="flex flex-shrink-0 items-center gap-2 text-xs text-gray-500">
-          {formatDate(answer.createdAt)}
+        <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-gray-500">
           {question && (
-            <ArrowRight className="h-4 w-4 text-gray-300 transition group-hover:translate-x-0.5 group-hover:text-blue-600" />
+            <>
+              <span className={question.type === 'product' ? 'text-purple-700' : 'text-blue-700'}>
+                {capitalize(question.type)}
+              </span>
+              <span aria-hidden>·</span>
+              <span>{capitalize(question.difficulty)}</span>
+              <span aria-hidden>·</span>
+            </>
           )}
-        </span>
-      </div>
-      <p className="mt-1 line-clamp-2 text-sm text-gray-600">{answer.content}</p>
-      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-        {question && (
-          <>
-            <span className={`rounded-full px-2 py-0.5 font-medium ring-1 ${typeStyle[question.type] || ''}`}>
-              {capitalize(question.type)}
+          <span>Solved {formatDate(answer.createdAt)}</span>
+        </p>
+        {focus && (
+          <p className="mt-2 flex items-start gap-1.5 text-sm text-gray-700">
+            <Target className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-500" aria-hidden />
+            <span className="line-clamp-1">
+              <span className="font-medium text-gray-900">Next time: </span>
+              {focus}
             </span>
-            <span className={`rounded-full px-2 py-0.5 font-medium ring-1 ${difficultyStyle[question.difficulty] || ''}`}>
-              {capitalize(question.difficulty)}
-            </span>
-          </>
+          </p>
         )}
-        <span className="inline-flex items-center gap-1 text-gray-500">
-          <ThumbsUp className="h-3.5 w-3.5" />
-          {peerUpvotes} peer upvote{peerUpvotes === 1 ? '' : 's'}
-        </span>
+      </div>
+
+      <div className="flex flex-shrink-0 items-center gap-3 pt-0.5">
+        {peerUpvotes > 0 && (
+          <span className="inline-flex items-center gap-1 text-sm text-gray-600" title="Peer upvotes">
+            <ThumbsUp className="h-4 w-4" /> {peerUpvotes}
+          </span>
+        )}
         {feedback ? (
-          <span className="inline-flex items-center gap-1 text-purple-700">
-            <Sparkles className="h-3.5 w-3.5" /> AI reviewed
+          <span className="inline-flex items-center gap-1 rounded-full bg-purple-50 px-2 py-0.5 text-xs font-medium text-purple-700">
+            <Sparkles className="h-3 w-3" /> Reviewed
           </span>
         ) : (
-          <span className="text-gray-400">No AI review yet</span>
+          question && (
+            <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
+              Get AI review
+            </span>
+          )
+        )}
+        {question && (
+          <ArrowRight className="h-4 w-4 text-gray-300 transition group-hover:translate-x-0.5 group-hover:text-blue-600" />
         )}
       </div>
-      {focus && (
-        <p className="mt-2 line-clamp-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          <span className="font-semibold">Work on: </span>
-          {focus}
-        </p>
-      )}
-    </>
+    </div>
   );
 
   return (
     <li>
       {question ? (
-        <Link href={`/case/${question.id}`} className="group block p-4 transition hover:bg-gray-50 sm:p-5">
+        <Link href={`/case/${question.id}`} className="group block px-4 py-3.5 transition hover:bg-gray-50 sm:px-5">
           {body}
         </Link>
       ) : (
-        <div className="p-4 sm:p-5">{body}</div>
+        <div className="px-4 py-3.5 sm:px-5">{body}</div>
       )}
     </li>
   );
