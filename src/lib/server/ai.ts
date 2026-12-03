@@ -1,85 +1,208 @@
-// Server-only: OpenAI client for AI feedback and ideal solutions. The API key never leaves the server.
+// Server-only: AI feedback and ideal solutions. API keys never leave the server.
+//
+// Each request tries Google Gemini first (each model in GEMINI_MODELS once), and if every
+// Gemini model fails (overloaded, rate-limited, timed out, or unusable output), falls back to
+// OpenAI. Gemini is capped so that OpenAI always keeps enough of the route's time to answer.
+// A provider whose API key isn't set is skipped.
 import OpenAI from 'openai';
 
-// GPT-6 Luna: cheap, fast reasoning model. Override with OPENAI_MODEL without a code change.
-const DEFAULT_MODEL = 'gpt-6-luna';
+// --- Gemini (tried first) ---
+// Override with a comma-separated GEMINI_MODELS ("" disables Gemini). The light model goes first:
+// on the free tier the larger ones (gemini-4-hydrogen, gemini-3.8-flash) mostly time out or 503,
+// and waiting on them made feedback take ~26s instead of ~5s.
+const DEFAULT_GEMINI_MODELS = 'gemini-3.5-flash-lite,gemini-3.8-flash';
+// Overloaded Gemini models sometimes hang before answering 503; don't wait that long.
+const GEMINI_ATTEMPT_TIMEOUT_MS = 12_000;
 
-// Tried in order after the primary model's attempts fail (overloaded, rate-limited, timed out,
-// or unusable output). Comma-separated OPENAI_FALLBACK_MODELS; empty by default.
-const DEFAULT_FALLBACK_MODELS = '';
+// --- OpenAI (fallback) ---
+// GPT-6 Luna: cheap, fast reasoning model. Override with OPENAI_MODEL without a code change.
+const DEFAULT_OPENAI_MODEL = 'gpt-6-luna';
+// Tried after the primary OpenAI model's attempts fail. Comma-separated OPENAI_FALLBACK_MODELS.
+const DEFAULT_OPENAI_FALLBACK_MODELS = '';
+const OPENAI_ATTEMPT_TIMEOUT_MS = 20_000;
 
 // Whole call must finish inside the API route's time limit (see `maxDuration` in the routes).
-const TOTAL_BUDGET_MS = 55_000;
-const ATTEMPT_TIMEOUT_MS = 20_000;
+const TOTAL_BUDGET_MS = 56_000;
 const RETRYABLE_STATUS = new Set([408, 409, 429, 500, 502, 503, 504]);
 
-// Reasoning tokens count against max_output_tokens. Leave plenty of room so the
-// visible answer isn't cut off (a cut-off answer is retried, never shown).
+// Reasoning tokens count against the output limit on both providers. Leave plenty of room so
+// the visible answer isn't cut off (a cut-off answer is retried, never shown).
 const FEEDBACK_MAX_TOKENS = 8192;
 const ANALYSIS_MAX_TOKENS = 12288;
 
-type Effort = 'low' | 'medium' | 'high';
+const GEMINI_SAFETY_SETTINGS = [
+  'HARM_CATEGORY_HARASSMENT',
+  'HARM_CATEGORY_HATE_SPEECH',
+  'HARM_CATEGORY_SEXUALLY_EXPLICIT',
+  'HARM_CATEGORY_DANGEROUS_CONTENT',
+].map((category) => ({ category, threshold: 'BLOCK_MEDIUM_AND_ABOVE' }));
 
-/** A failure worth trying again (possibly on another model). */
+type Effort = 'low' | 'medium' | 'high';
+type Provider = 'gemini' | 'openai';
+
+/** A failure worth trying again (possibly on another model or provider). */
 class RetryableError extends Error {}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-let client: OpenAI | null = null;
-function getClient(): OpenAI {
-  if (!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is not configured');
+const modelList = (value: string) =>
+  value
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+
+let openaiClient: OpenAI | null = null;
+function getOpenAI(): OpenAI {
   // Retries are handled below (they must fit the route's time budget), so the SDK's are off.
-  client ??= new OpenAI({ apiKey: process.env.OPENAI_API_KEY, maxRetries: 0 });
-  return client;
+  openaiClient ??= new OpenAI({ apiKey: process.env.OPENAI_API_KEY, maxRetries: 0 });
+  return openaiClient;
 }
 
 interface GenerateOptions<T> {
   maxOutputTokens: number;
-  /** How hard the model thinks before answering. */
+  /** How hard OpenAI reasoning models think before answering. */
   effort: Effort;
-  /** JSON Schema; when set, the model must return JSON matching it (Structured Outputs). */
-  jsonSchema?: { name: string; schema: Record<string, unknown> };
+  /** When set, the model must return JSON matching the schema (one copy per provider's dialect). */
+  json?: {
+    name: string;
+    /** Standard JSON Schema for OpenAI Structured Outputs (strict). */
+    openaiSchema: Record<string, unknown>;
+    /** Gemini responseSchema (OpenAPI subset). */
+    geminiSchema: Record<string, unknown>;
+  };
   /** Turns raw text into the result, or throws RetryableError if it's unusable. */
   parse: (text: string) => T;
-  /** Per-attempt timeout; long answers need more than the default. */
-  attemptTimeoutMs?: number;
+  /** Per-attempt OpenAI timeout; long answers need more than the default. */
+  openaiAttemptTimeoutMs?: number;
+  /** Per-attempt Gemini timeout. */
+  geminiAttemptTimeoutMs?: number;
+  /** Time kept back for OpenAI: Gemini attempts never eat into it. */
+  openaiReserveMs: number;
 }
 
 async function generate<T>(prompt: string, options: GenerateOptions<T>): Promise<T> {
-  const openai = getClient();
+  const geminiKey = process.env.GEMINI_API_KEY;
+  const hasOpenAI = !!process.env.OPENAI_API_KEY;
+  if (!geminiKey && !hasOpenAI) throw new Error('No AI provider is configured (GEMINI_API_KEY / OPENAI_API_KEY)');
 
-  const primary = process.env.OPENAI_MODEL || DEFAULT_MODEL;
-  const fallbacks = (process.env.OPENAI_FALLBACK_MODELS ?? DEFAULT_FALLBACK_MODELS)
-    .split(',')
-    .map((m) => m.trim())
-    .filter((m) => m && m !== primary);
-  // Primary gets two retries; each fallback gets one try.
-  const plan = [primary, primary, primary, ...fallbacks];
+  const geminiModels = geminiKey ? modelList(process.env.GEMINI_MODELS ?? DEFAULT_GEMINI_MODELS) : [];
+  const openaiPrimary = process.env.OPENAI_MODEL || DEFAULT_OPENAI_MODEL;
+  const openaiFallbacks = modelList(process.env.OPENAI_FALLBACK_MODELS ?? DEFAULT_OPENAI_FALLBACK_MODELS).filter(
+    (m) => m !== openaiPrimary
+  );
+
+  // Gemini: each model once (switching models beats retrying an overloaded one).
+  // OpenAI: primary gets two retries; each fallback gets one try.
+  const plan: { provider: Provider; model: string }[] = [
+    ...geminiModels.map((model) => ({ provider: 'gemini' as const, model })),
+    ...(hasOpenAI
+      ? [openaiPrimary, openaiPrimary, openaiPrimary, ...openaiFallbacks].map((model) => ({ provider: 'openai' as const, model }))
+      : []),
+  ];
 
   const deadline = Date.now() + TOTAL_BUDGET_MS;
+  // Without OpenAI there is nothing to reserve time for.
+  const geminiDeadline = hasOpenAI ? deadline - options.openaiReserveMs : deadline;
   let lastError: unknown;
 
   for (let i = 0; i < plan.length; i++) {
-    const remaining = deadline - Date.now();
-    if (remaining < 3_000) break;
+    const { provider, model } = plan[i];
+    const stepDeadline = provider === 'gemini' ? geminiDeadline : deadline;
+    const remaining = stepDeadline - Date.now();
+    if (remaining < 3_000) {
+      if (provider === 'gemini') continue; // Gemini's share is used up; move on to OpenAI.
+      break;
+    }
+    const label = `${provider === 'gemini' ? 'Gemini' : 'OpenAI'} ${model}`;
     try {
-      const timeout = Math.min(options.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS, remaining);
-      const text = await callModel(openai, plan[i], prompt, options, timeout);
-      return options.parse(text);
+      const text =
+        provider === 'gemini'
+          ? await callGemini(model, geminiKey!, prompt, options, Math.min(options.geminiAttemptTimeoutMs ?? GEMINI_ATTEMPT_TIMEOUT_MS, remaining))
+          : await callOpenAI(model, prompt, options, Math.min(options.openaiAttemptTimeoutMs ?? OPENAI_ATTEMPT_TIMEOUT_MS, remaining));
+      const result = options.parse(text);
+      if (i > 0) console.info(`AI: answered by ${label} after ${i} failed attempt(s)`);
+      return result;
     } catch (err) {
       lastError = err;
-      if (!(err instanceof RetryableError)) throw err;
-      console.warn(`OpenAI ${plan[i]} attempt failed (${err.message}); ${i + 1 < plan.length ? 'retrying' : 'giving up'}`);
-      if (i + 1 < plan.length && plan[i + 1] === plan[i]) await sleep(1_500 * (i + 1));
+      // A Gemini failure of any kind (bad key, blocked, unexpected error) still falls back to OpenAI.
+      if (!(err instanceof RetryableError) && provider !== 'gemini') throw err;
+      const next = plan[i + 1];
+      console.warn(`AI: ${label} failed (${err instanceof Error ? err.message : err}); ${next ? 'trying next' : 'giving up'}`);
+      if (next && next.provider === provider && next.model === model) await sleep(1_500 * (i + 1));
     }
   }
 
-  console.error('OpenAI: all attempts failed', lastError);
+  console.error('AI: all attempts failed', lastError);
   throw new Error('The AI service is busy right now. Please try again in a minute.');
 }
 
-async function callModel(
-  openai: OpenAI,
+async function callGemini(
+  model: string,
+  apiKey: string,
+  prompt: string,
+  options: GenerateOptions<unknown>,
+  timeoutMs: number
+): Promise<string> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.7,
+    maxOutputTokens: options.maxOutputTokens,
+  };
+  if (options.json) {
+    generationConfig.responseMimeType = 'application/json';
+    generationConfig.responseSchema = options.json.geminiSchema;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        // Header instead of ?key= so the key doesn't end up in URL logs.
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig,
+        safetySettings: GEMINI_SAFETY_SETTINGS,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    // Timeout or network failure.
+    throw new RetryableError(err instanceof Error ? err.name : 'network error');
+  }
+
+  if (!response.ok) {
+    const body = await response.text();
+    if (RETRYABLE_STATUS.has(response.status)) throw new RetryableError(`HTTP ${response.status}`);
+    console.error(`Gemini ${model} error ${response.status}:`, body.slice(0, 500));
+    throw new Error(`Gemini error (${response.status})`);
+  }
+
+  const data = await response.json();
+  const candidate = data?.candidates?.[0];
+  if (!candidate) throw new RetryableError(`no candidate returned${data?.promptFeedback?.blockReason ? ` (${data.promptFeedback.blockReason})` : ''}`);
+  if (candidate.finishReason === 'SAFETY' || candidate.finishReason === 'RECITATION') {
+    throw new RetryableError(`response blocked (${candidate.finishReason})`);
+  }
+  // A cut-off answer is exactly the "half feedback" bug: never accept it.
+  if (candidate.finishReason === 'MAX_TOKENS') throw new RetryableError('response truncated (MAX_TOKENS)');
+
+  // Reasoning models may return "thought" parts; keep only the answer text.
+  const text = (candidate.content?.parts ?? [])
+    .filter((p: any) => typeof p.text === 'string' && !p.thought)
+    .map((p: any) => p.text)
+    .join('')
+    .trim();
+
+  if (!text) throw new RetryableError('empty response');
+  return text;
+}
+
+async function callOpenAI(
   model: string,
   prompt: string,
   options: GenerateOptions<unknown>,
@@ -87,7 +210,7 @@ async function callModel(
 ): Promise<string> {
   let response: OpenAI.Responses.Response;
   try {
-    response = await openai.responses.create(
+    response = await getOpenAI().responses.create(
       {
         model,
         input: prompt,
@@ -95,12 +218,12 @@ async function callModel(
         reasoning: { effort: options.effort },
         // Don't keep requests on OpenAI's side for later retrieval; we never need them.
         store: false,
-        ...(options.jsonSchema && {
+        ...(options.json && {
           text: {
             format: {
               type: 'json_schema' as const,
-              name: options.jsonSchema.name,
-              schema: options.jsonSchema.schema,
+              name: options.json.name,
+              schema: options.json.openaiSchema,
               strict: true,
             },
           },
@@ -206,7 +329,10 @@ ${description}`;
   return generate(prompt, {
     maxOutputTokens: ANALYSIS_MAX_TOKENS,
     effort: 'medium',
-    attemptTimeoutMs: 40_000,
+    // GPT-6 Luna takes ~16s for this, so Gemini gets ~26s and OpenAI keeps the last 30s.
+    geminiAttemptTimeoutMs: 26_000,
+    openaiAttemptTimeoutMs: 40_000,
+    openaiReserveMs: 30_000,
     parse: (text) => {
       // Every section must be present, otherwise try again.
       const missing = outline.map((_, i) => i + 1).filter((n) => !new RegExp(`^##\\s*${n}\\.`, 'm').test(text));
@@ -228,7 +354,7 @@ export interface FeedbackBuckets {
 }
 
 const stringList = { type: 'array', items: { type: 'string' } };
-// Strict Structured Outputs: every property required, no extras.
+// OpenAI strict Structured Outputs: every property required, no extras.
 const FEEDBACK_SCHEMA = {
   type: 'object',
   properties: {
@@ -239,6 +365,20 @@ const FEEDBACK_SCHEMA = {
   },
   required: ['strengths', 'improvements', 'missing', 'frameworks'],
   additionalProperties: false,
+};
+
+// The same shape in Gemini's responseSchema dialect.
+const geminiStringList = { type: 'ARRAY', items: { type: 'STRING' } };
+const FEEDBACK_SCHEMA_GEMINI = {
+  type: 'OBJECT',
+  properties: {
+    strengths: geminiStringList,
+    improvements: geminiStringList,
+    missing: geminiStringList,
+    frameworks: geminiStringList,
+  },
+  required: ['strengths', 'improvements', 'missing', 'frameworks'],
+  propertyOrdering: ['strengths', 'improvements', 'missing', 'frameworks'],
 };
 
 const BUCKETS: (keyof FeedbackBuckets)[] = ['strengths', 'improvements', 'missing', 'frameworks'];
@@ -293,7 +433,9 @@ Every field must contain at least one point. Be encouraging but constructive. Pl
   return generate(prompt, {
     maxOutputTokens: FEEDBACK_MAX_TOKENS,
     effort: 'low',
-    jsonSchema: { name: 'answer_feedback', schema: FEEDBACK_SCHEMA },
+    json: { name: 'answer_feedback', openaiSchema: FEEDBACK_SCHEMA, geminiSchema: FEEDBACK_SCHEMA_GEMINI },
+    // GPT-6 Luna answers in ~6s; Gemini gets ~31s and OpenAI keeps the last 25s.
+    openaiReserveMs: 25_000,
     parse: parseFeedbackJson,
   });
 }

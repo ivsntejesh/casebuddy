@@ -3,7 +3,7 @@
 Daily case-interview practice for MBA students. One case is active each day; students submit
 solutions, upvote each other, get AI feedback on their answer, and get "similar case" suggestions.
 
-**Stack:** Next.js 14 (Pages Router) · Firebase Auth (Google) + Firestore · OpenAI (GPT-6 Luna + embeddings) · Pinecone
+**Stack:** Next.js 14 (Pages Router) · Firebase Auth (Google) + Firestore · Gemini → OpenAI GPT-6 Luna fallback · OpenAI embeddings · Pinecone
 
 ## Setup
 
@@ -26,7 +26,7 @@ solutions, upvote each other, get AI feedback on their answer, and get "similar 
 | AI expert analysis (`/api/ai/case-analysis`) | Server; admin only |
 | Similar cases / indexing / health (`/api/similar-cases`, `/api/index-case`, `/api/vectordb-health`) | Server; signed-in users / admin / admin |
 
-Secrets (`OPENAI_API_KEY`, `PINECONE_API_KEY`, Firebase Admin key) are server-only.
+Secrets (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `PINECONE_API_KEY`, Firebase Admin key) are server-only.
 Only `NEXT_PUBLIC_FIREBASE_*` values reach the browser, and those are public by design.
 
 Admins are listed in **two places that must stay in sync**: `src/lib/adminConfig.ts` and `firestore.rules`.
@@ -41,6 +41,9 @@ Admins are listed in **two places that must stay in sync**: `src/lib/adminConfig
 
 ## AI model
 
-AI feedback and ideal solutions use OpenAI's `gpt-6-luna` through the Responses API
-(`src/lib/server/ai.ts`); feedback is returned as strict JSON (Structured Outputs). Set `OPENAI_MODEL`
-to switch models, and optionally `OPENAI_FALLBACK_MODELS`, without changing code.
+AI feedback and ideal solutions (`src/lib/server/ai.ts`) try Google Gemini first: each model in
+`GEMINI_MODELS` once (default `gemini-3.5-flash-lite,gemini-3.8-flash`). If they all
+fail, the request falls back to OpenAI's `gpt-6-luna` (Responses API). Gemini's attempts are capped so
+OpenAI always keeps enough of the route's 60 s to answer. Feedback is strict JSON on both providers.
+A provider whose API key is unset is skipped. Set `OPENAI_MODEL` / `OPENAI_FALLBACK_MODELS` to change
+the OpenAI side, all without code changes.
