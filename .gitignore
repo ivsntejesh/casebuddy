@@ -40,3 +40,5 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+# AI eval outputs (contain model outputs; regenerate with npm run eval)
+/evals/results/

@@ -3,13 +3,14 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { adminDb } from '../../lib/server/firebaseAdmin';
 import { requireMethod, requireUser, sendError, HttpError } from '../../lib/server/apiAuth';
 import { embed, getPineconeIndex } from '../../lib/server/vectorClients';
+import { usageContext } from '../../lib/server/usage';
 
 const MAX_TOP_K = 10;
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
     requireMethod(req, 'POST');
-    await requireUser(req);
+    const user = await requireUser(req);
 
     const { questionId } = req.body ?? {};
     if (!questionId || typeof questionId !== 'string') throw new HttpError(400, 'questionId is required');
@@ -25,7 +26,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const snap = await adminDb().collection('questions').doc(questionId).get();
       if (!snap.exists) throw new HttpError(404, 'Question not found');
       const { title, description } = snap.data()!;
-      vector = await embed(`${title}\n\n${description}`);
+      vector = await embed(`${title}\n\n${description}`, { usage: usageContext(user), feature: 'similar-cases' });
     }
 
     const queryResponse = await index.query({ vector, topK: topK + 1, includeMetadata: true });

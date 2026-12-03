@@ -7,6 +7,7 @@ import { adminDb } from '../../../lib/server/firebaseAdmin';
 import { requireMethod, requireUser, sendError, HttpError } from '../../../lib/server/apiAuth';
 import { generateAnswerFeedback, feedbackToMarkdown } from '../../../lib/server/ai';
 import { isFeedbackComplete } from '../../../lib/feedbackParser';
+import { usageContext } from '../../../lib/server/usage';
 
 const DAILY_LIMIT = 3;
 const MIN_ANSWER_LENGTH = 50;
@@ -82,15 +83,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       });
     }
 
-    let buckets;
+    let generated;
     try {
-      buckets = await generateAnswerFeedback(question.title, question.description, content);
+      generated = await generateAnswerFeedback(question.title, question.description, content, { usage: usageContext(user) });
     } catch (err) {
       // Don't charge the user for our failure.
       if (charge) await limitRef.update({ requestCount: FieldValue.increment(-1) }).catch(() => {});
       throw new HttpError(502, err instanceof Error ? err.message : 'Failed to generate feedback');
     }
 
+    const buckets = generated.value;
     const feedback = { content: feedbackToMarkdown(buckets), ...buckets };
     const record = {
       answerId,
@@ -99,12 +101,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       questionTitle: question.title,
       userAnswer: content,
       feedback,
+      // Which model wrote it, so ratings can be compared by model.
+      aiProvider: generated.provider,
+      aiModel: generated.model,
       generatedAt: FieldValue.serverTimestamp(),
     };
 
     let id: string;
     if (existingDoc) {
-      await existingDoc.ref.update(record); // keep original createdAt
+      // Keep original createdAt; a rating of the old text no longer applies.
+      await existingDoc.ref.update({ ...record, rating: FieldValue.delete(), ratedAt: FieldValue.delete() });
       id = existingDoc.id;
     } else {
       id = (await db.collection('aiFeedback').add({ ...record, createdAt: FieldValue.serverTimestamp() })).id;

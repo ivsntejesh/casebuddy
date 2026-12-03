@@ -9,8 +9,12 @@ import {
   RefreshCw,
   Loader2,
   Clock,
+  ThumbsUp,
+  ThumbsDown,
 } from 'lucide-react';
+import { useState } from 'react';
 import { useAIFeedback } from '../hooks/useAIFeedback';
+import { authedFetch } from '../lib/apiClient';
 
 interface AIFeedbackPanelProps {
   answerId: string;
@@ -62,6 +66,54 @@ const STAGES = [
   { from: 5, label: 'Checking structure, assumptions and frameworks' },
   { from: 12, label: 'Writing your personalised review' },
 ];
+
+/** 👍/👎 on the student's own feedback. Ratings show up in the admin dashboard, split by model. */
+function FeedbackRating({ feedbackId, initial }: { feedbackId: string; initial: 1 | -1 | null }) {
+  const [rating, setRating] = useState<1 | -1 | null>(initial);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  const rate = async (value: 1 | -1) => {
+    const next = rating === value ? null : value; // clicking the chosen thumb again clears it
+    const previous = rating;
+    setRating(next);
+    setSaving(true);
+    setFailed(false);
+    try {
+      await authedFetch('/api/ai/feedback-rating', { body: { feedbackId, rating: next ?? 0 } });
+    } catch {
+      setRating(previous);
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const button = (value: 1 | -1, Icon: typeof ThumbsUp, label: string, active: string) => (
+    <button
+      type="button"
+      onClick={() => rate(value)}
+      disabled={saving}
+      aria-pressed={rating === value}
+      aria-label={label}
+      title={label}
+      className={`inline-flex items-center justify-center rounded-lg border p-2 transition disabled:opacity-60 ${
+        rating === value ? active : 'border-gray-200 bg-white text-gray-500 hover:bg-gray-50 hover:text-gray-700'
+      }`}
+    >
+      <Icon className="w-4 h-4" />
+    </button>
+  );
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm text-gray-600">
+      <span>{rating ? 'Thanks for the feedback!' : 'Was this review helpful?'}</span>
+      {button(1, ThumbsUp, 'Helpful', 'border-emerald-300 bg-emerald-50 text-emerald-700')}
+      {button(-1, ThumbsDown, 'Not helpful', 'border-rose-300 bg-rose-50 text-rose-700')}
+      {failed && <span className="text-red-600">Couldn't save your rating. Please try again.</span>}
+    </div>
+  );
+}
 
 function resetTimeLabel() {
   const now = new Date();
@@ -252,11 +304,21 @@ export default function AIFeedbackPanel({ answerId, userAnswer }: AIFeedbackPane
             </div>
           )}
 
-          {feedback.generatedAt && (
-            <p className="text-xs text-gray-500">
-              Generated {new Date(feedback.generatedAt?.toDate?.() || feedback.generatedAt).toLocaleString()}
-            </p>
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {feedback.id && !incomplete && (
+              <FeedbackRating
+                // A regenerated review starts unrated.
+                key={`${feedback.id}-${String(feedback.generatedAt?.seconds ?? feedback.generatedAt)}`}
+                feedbackId={feedback.id}
+                initial={feedback.rating ?? null}
+              />
+            )}
+            {feedback.generatedAt && (
+              <p className="text-xs text-gray-500">
+                Generated {new Date(feedback.generatedAt?.toDate?.() || feedback.generatedAt).toLocaleString()}
+              </p>
+            )}
+          </div>
         </>
       )}
     </div>

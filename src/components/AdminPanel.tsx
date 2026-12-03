@@ -6,6 +6,7 @@ import { db } from '../lib/firebase';
 import { vectorDBService } from '../lib/vectordb';
 import { isUserAdmin } from '../lib/adminConfig';
 import AdminVectorDB from './AdminVectorDB';
+import AdminAnalytics from './AdminAnalytics';
 import { 
   collection, 
   addDoc, 
@@ -36,6 +37,7 @@ export default function AdminPanel() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{type: 'success' | 'error', text: string} | null>(null);
+  const [tab, setTab] = useState<'cases' | 'analytics'>('cases');
   
   // Form state
   const [newQuestion, setNewQuestion] = useState({
@@ -249,6 +251,26 @@ export default function AdminPanel() {
         <p className="text-gray-600">Manage case study questions and content</p>
       </div>
 
+      <div className="mb-8 flex gap-1 border-b border-gray-200" role="tablist">
+        {([['cases', 'Cases'], ['analytics', 'AI & usage']] as const).map(([key, label]) => (
+          <button
+            key={key}
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium ${
+              tab === key ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-600 hover:text-gray-900'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'analytics' && <AdminAnalytics />}
+
+      {/* Kept mounted (just hidden) so form drafts survive switching tabs. */}
+      <div className={tab === 'cases' ? '' : 'hidden'}>
       {/* Vector DB Management */}
       <div className="mb-8">
         <AdminVectorDB />
@@ -456,6 +478,7 @@ export default function AdminPanel() {
             )}
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

@@ -6,6 +6,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '../../../lib/server/firebaseAdmin';
 import { requireAdmin, requireMethod, sendError, HttpError } from '../../../lib/server/apiAuth';
 import { generateIdealSolution, IDEAL_SOLUTION_FORMAT } from '../../../lib/server/ai';
+import { usageContext } from '../../../lib/server/usage';
 
 const AI_USER_ID = 'ai-assistant';
 
@@ -15,7 +16,7 @@ export const config = { maxDuration: 60 };
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
     requireMethod(req, 'POST');
-    await requireAdmin(req);
+    const user = await requireAdmin(req);
 
     const { questionId, regenerate } = req.body ?? {};
     if (!questionId || typeof questionId !== 'string') throw new HttpError(400, 'questionId is required');
@@ -36,9 +37,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       throw new HttpError(409, 'An AI solution already exists for this question');
     }
 
-    let content: string;
+    let generated;
     try {
-      content = await generateIdealSolution(question.title, question.description, question.type, question.difficulty);
+      generated = await generateIdealSolution(question.title, question.description, question.type, question.difficulty, {
+        usage: usageContext(user),
+      });
     } catch (err) {
       throw new HttpError(502, err instanceof Error ? err.message : 'Failed to generate the ideal solution');
     }
@@ -47,7 +50,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       questionId,
       userId: AI_USER_ID,
       userDisplayName: 'AI Assistant',
-      content,
+      content: generated.value,
+      // Which model wrote it, for the admin dashboard.
+      aiProvider: generated.provider,
+      aiModel: generated.model,
       // New content: votes on the old text no longer apply.
       upvotes: 0,
       upvotedBy: [] as string[],

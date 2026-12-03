@@ -4,11 +4,12 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { adminDb } from '../../lib/server/firebaseAdmin';
 import { requireAdmin, requireMethod, sendError, HttpError } from '../../lib/server/apiAuth';
 import { embed, getPineconeIndex } from '../../lib/server/vectorClients';
+import { usageContext } from '../../lib/server/usage';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
     requireMethod(req, 'POST');
-    await requireAdmin(req);
+    const user = await requireAdmin(req);
 
     const { questionId } = req.body ?? {};
     if (!questionId || typeof questionId !== 'string') throw new HttpError(400, 'questionId is required');
@@ -21,7 +22,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     await getPineconeIndex().upsert([
       {
         id: questionId,
-        values: await embed(`${title}\n\n${description}`),
+        values: await embed(`${title}\n\n${description}`, { usage: usageContext(user), feature: 'index-case' }),
         metadata: {
           questionId,
           title,

@@ -16,6 +16,10 @@ export interface AIFeedback {
   };
   generatedAt: any; // Firebase Timestamp
   createdAt: any; // Firebase Timestamp
+  /** The student's rating of this feedback: 1 = helpful, -1 = not helpful. */
+  rating?: 1 | -1;
+  aiProvider?: string;
+  aiModel?: string;
 }
 
 export interface DailyLimit {
