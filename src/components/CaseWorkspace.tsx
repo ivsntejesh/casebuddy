@@ -1,6 +1,6 @@
 // The full experience for one case. Split screen: the case stays on the left while the right side
 // walks through numbered steps as tabs: 1 Your solution, 2 AI review, 3 Ideal answer, 4 Community.
-// Steps 2-4 unlock once you submit (admins always see 3-4). Similar cases follow below.
+// Steps 2-4 unlock once you submit; admins always see 3-4. Similar cases follow below.
 // Used by the home page (today's case) and /case/[id] (any case).
 import { useState, useEffect, KeyboardEvent } from 'react';
 import { useAuth } from '../hooks/useAuth';
@@ -275,8 +275,14 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
   const wordCount = draft.trim() ? draft.trim().split(/\s+/).length : 0;
   const reviewReady = draft.trim().length >= MIN_REVIEW_LENGTH;
   const solved = !!userAnswer;
-  // Admins can always see the ideal solution and community answers (e.g. to generate or moderate).
+  // Students see the ideal answer and community solutions only after submitting; admins always can.
   const unlocked = solved || isAdmin;
+  const adminPreview = isAdmin && !solved;
+  const adminPreviewNote = adminPreview && (
+    <p className="mb-4 flex items-center gap-2 rounded-lg bg-gray-100 px-3 py-2 text-xs text-gray-600">
+      <Info className="h-3.5 w-3.5 flex-shrink-0" /> Admin view: students see this only after submitting their solution.
+    </p>
+  );
   const showExpertTab = !!aiAnswer || isAdmin;
 
   // `short` labels are used on phones so all four steps fit without scrolling.
@@ -356,6 +362,18 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
               </details>
             )}
           </div>
+          {/* Under the case, in the sticky column, so it's visible without scrolling to the end. */}
+          {solved && (
+            <div className="mt-4">
+              <SimilarCases
+                questionId={question.id}
+                questionTitle={question.title}
+                questionDescription={question.description}
+                questionType={question.type}
+                questionDifficulty={question.difficulty}
+              />
+            </div>
+          )}
         </aside>
 
         {/* ---------- Right: numbered steps as tabs ---------- */}
@@ -386,9 +404,8 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
                     </span>
                     <span className="hidden sm:inline">{label}</span>
                     <span className="sm:hidden">{short}</span>
-                    {count !== undefined && (
-                      <span className="rounded-full bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600">{count}</span>
-                    )}
+                    {/* Plain text, so it can't be mistaken for a step number. */}
+                    {count !== undefined && <span className="font-normal text-gray-400">({count})</span>}
                     {locked && <Lock className="h-3.5 w-3.5" />}
                   </button>
                 );
@@ -504,6 +521,7 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
                     lockedPanel('Try it yourself first', 'The ideal answer unlocks once you submit. Solving it first is how you learn the most.')
                   ) : (
                     <>
+                      {adminPreviewNote}
                       {aiError && (
                         <p className="mb-4 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
                           <AlertTriangle className="h-4 w-4 flex-shrink-0" /> {aiError}
@@ -599,6 +617,7 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
                   </div>
                 ) : (
                   <div className="space-y-3">
+                    {adminPreviewNote}
                     <p className="text-sm text-gray-500">Most upvoted first. Upvote the approaches you learned from.</p>
                     {communityAnswers.map((answer) => {
                       const expanded = expandedAnswers.has(answer.id);
@@ -640,16 +659,6 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
           )}
         </section>
       </div>
-
-      {solved && (
-        <SimilarCases
-          questionId={question.id}
-          questionTitle={question.title}
-          questionDescription={question.description}
-          questionType={question.type}
-          questionDifficulty={question.difficulty}
-        />
-      )}
     </div>
   );
 }

@@ -2,16 +2,14 @@ import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useAuth } from '../hooks/useAuth';
 import { db } from '../lib/firebase';
-import { isUserAdmin } from '../lib/adminConfig';
 import { feedbackService } from '../lib/feedbackService';
 import CaseWorkspace from './CaseWorkspace';
 import { collection, query, where, getDocs, limit, getCountFromServer } from 'firebase/firestore';
 import { Question } from '../types';
-import { BookOpen, CheckCircle2, ArrowRight, Sparkles, Award, Shield } from 'lucide-react';
+import { BookOpen, CheckCircle2, ArrowRight, Sparkles, Award } from 'lucide-react';
 
 export default function HomePage() {
   const { user } = useAuth();
-  const isAdmin = isUserAdmin(user?.email);
 
   const [loading, setLoading] = useState(true);
   const [todaysQuestion, setTodaysQuestion] = useState<Question | null>(null);
@@ -95,7 +93,7 @@ export default function HomePage() {
       </div>
 
       {/* Personal stats */}
-      <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
         {[
           { label: 'Cases you solved', value: stats.solved, icon: CheckCircle2, tint: 'text-emerald-600 bg-emerald-50' },
           { label: 'Upvotes received', value: stats.upvotes, icon: Award, tint: 'text-amber-600 bg-amber-50' },
@@ -116,24 +114,6 @@ export default function HomePage() {
               <p className="truncate text-xs text-gray-500">{label}</p>
             </div>
           </div>
-        ))}
-      </div>
-
-      {/* Quick links */}
-      <div className="mb-6 flex flex-wrap gap-2">
-        {[
-          { href: '/past-questions', label: 'Practice past cases', icon: BookOpen },
-          { href: '/profile', label: 'My progress', icon: Award },
-          ...(isAdmin ? [{ href: '/admin', label: 'Admin panel', icon: Shield }] : []),
-        ].map(({ href, label, icon: Icon }) => (
-          <Link
-            key={href}
-            href={href}
-            className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 transition hover:bg-gray-50"
-          >
-            <Icon className="h-4 w-4 text-gray-500" /> {label}
-            <ArrowRight className="h-3.5 w-3.5 text-gray-400" />
-          </Link>
         ))}
       </div>
 
