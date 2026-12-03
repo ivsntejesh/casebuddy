@@ -1,1087 +1,246 @@
-import { useState, useEffect } from 'react';
+// Past cases: a compact, filterable list. Each row opens the case page (/case/[id]), which has the
+// solution form, AI review, ideal answer and community solutions, so nothing is expanded here.
+// Filters live in the URL, so they survive opening a case and pressing Back.
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/router';
+import { collection, getDocs, orderBy, query } from 'firebase/firestore';
+import { ArrowRight, Bot, CheckCircle2, Circle, MessageSquare, Search, X } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { db } from '../lib/firebase';
-import { isUserAdmin } from '../lib/adminConfig';
-import Link from 'next/link';
-import SimilarCases from './SimilarCases';
-import { 
-  collection, 
-  query, 
-  orderBy, 
-  getDocs, 
-  where,
-  doc,
-  updateDoc,
-  arrayUnion,
-  arrayRemove,
-  increment
-} from 'firebase/firestore';
-import { Question, Answer } from '../types';
-import { authedFetch } from '../lib/apiClient';
-import AIFeedbackModal from './AIFeedbackModal';
-import Markdown from './Markdown';
-import {
-  RefreshCw,
-  ArrowRight,
-  Calendar,
-  MessageSquare, 
-  ThumbsUp, 
-  User, 
-  Filter,
-  ChevronDown,
-  ChevronUp,
-  Sparkles,
-  Loader,
-  Bot,
-  Shield
-} from 'lucide-react';
+import { Answer, Question } from '../types';
+import { capitalize, difficultyStyle, formatDate, typeStyle } from './CaseWorkspace';
 
-interface QuestionWithAnswers extends Question {
-  answers: Answer[];
-  aiAnswer?: Answer;
-  showAnswers: boolean;
-  loadingAI: boolean;
+const AI_USER_ID = 'ai-assistant';
+
+interface CaseRow extends Question {
+  solutions: number;
+  hasIdeal: boolean;
+  solvedByMe: boolean;
 }
+
+type TypeFilter = 'all' | 'consulting' | 'product';
+type DifficultyFilter = 'all' | 'easy' | 'medium' | 'hard';
+type StatusFilter = 'all' | 'unsolved' | 'solved';
+
+const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T =>
+  allowed.includes(value as T) ? (value as T) : fallback;
 
 export default function PastQuestions() {
   const { user } = useAuth();
-  const [questions, setQuestions] = useState<QuestionWithAnswers[]>([]);
+  const router = useRouter();
+  const [cases, setCases] = useState<CaseRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [filter, setFilter] = useState<{
-    type: 'all' | 'consulting' | 'product';
-    difficulty: 'all' | 'easy' | 'medium' | 'hard';
-  }>({
-    type: 'all',
-    difficulty: 'all'
-  });
+  const [error, setError] = useState(false);
 
-  // AI Feedback Modal State
-  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
-  const [selectedAnswerForFeedback, setSelectedAnswerForFeedback] = useState<{
-    answerId: string;
-    questionId: string;
-    questionTitle: string;
-    questionDescription: string;
-    userAnswer: string;
-  } | null>(null);
+  const type = pick<TypeFilter>(router.query.type, ['all', 'consulting', 'product'], 'all');
+  const difficulty = pick<DifficultyFilter>(router.query.difficulty, ['all', 'easy', 'medium', 'hard'], 'all');
+  const status = pick<StatusFilter>(router.query.status, ['all', 'unsolved', 'solved'], 'all');
+  const search = typeof router.query.q === 'string' ? router.query.q : '';
+  const [searchInput, setSearchInput] = useState(search);
+
+  // Keep the box in sync when the URL changes (e.g. Back).
+  useEffect(() => setSearchInput(search), [search]);
+
+  const setFilter = (key: string, value: string) => {
+    const next = { ...router.query, [key]: value };
+    if (!value || value === 'all') delete next[key];
+    router.replace({ pathname: router.pathname, query: next }, undefined, { shallow: true, scroll: false });
+  };
+
+  // Debounce typing into the URL.
+  useEffect(() => {
+    if (searchInput === search) return;
+    const t = setTimeout(() => setFilter('q', searchInput.trim()), 250);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchInput]);
 
   useEffect(() => {
-    if (user) {
-      checkAdminStatus();
-      fetchQuestionsAndAnswers();
-    }
+    if (!user) return;
+    (async () => {
+      try {
+        const [questionsSnap, answersSnap] = await Promise.all([
+          getDocs(query(collection(db, 'questions'), orderBy('datePosted', 'desc'))),
+          getDocs(collection(db, 'answers')),
+        ]);
+        const byQuestion = new Map<string, { solutions: number; hasIdeal: boolean; solvedByMe: boolean }>();
+        answersSnap.docs.forEach((d) => {
+          const a = d.data() as Answer;
+          const entry = byQuestion.get(a.questionId) ?? { solutions: 0, hasIdeal: false, solvedByMe: false };
+          if (a.userId === AI_USER_ID) entry.hasIdeal = true;
+          else entry.solutions++;
+          if (a.userId === user.uid) entry.solvedByMe = true;
+          byQuestion.set(a.questionId, entry);
+        });
+        setCases(
+          questionsSnap.docs.map((d) => ({
+            ...({ id: d.id, ...d.data() } as Question),
+            ...(byQuestion.get(d.id) ?? { solutions: 0, hasIdeal: false, solvedByMe: false }),
+          }))
+        );
+      } catch (err) {
+        console.error('Error loading cases:', err);
+        setError(true);
+      } finally {
+        setLoading(false);
+      }
+    })();
   }, [user]);
 
-  const checkAdminStatus = () => {
-    if (user?.email) {
-      setIsAdmin(isUserAdmin(user.email));
-    }
-  };
-
-  const fetchQuestionsAndAnswers = async () => {
-    try {
-      const questionsRef = collection(db, 'questions');
-      const questionsQuery = query(questionsRef, orderBy('datePosted', 'desc'));
-      const questionsSnapshot = await getDocs(questionsQuery);
-
-      const answersRef = collection(db, 'answers');
-      const answersQuery = query(answersRef, orderBy('createdAt', 'desc'));
-      const answersSnapshot = await getDocs(answersQuery);
-
-      const answersData = answersSnapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as Answer[];
-
-      const questionsData: QuestionWithAnswers[] = questionsSnapshot.docs.map(doc => {
-        const questionData = { id: doc.id, ...doc.data() } as Question;
-        
-        const allAnswers = answersData.filter(answer => answer.questionId === questionData.id);
-        const aiAnswer = allAnswers.find(answer => answer.userId === 'ai-assistant');
-        const userAnswers = allAnswers.filter(answer => answer.userId !== 'ai-assistant');
-        
-        return {
-          ...questionData,
-          answers: userAnswers,
-          aiAnswer: aiAnswer,
-          showAnswers: false,
-          loadingAI: false
-        };
-      });
-
-      setQuestions(questionsData);
-    } catch (error) {
-      console.error('Error fetching questions and answers:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleUpvote = async (answerId: string, isCurrentlyUpvoted: boolean) => {
-    if (!user) return;
-
-    try {
-      const answerRef = doc(db, 'answers', answerId);
-      
-      let currentUpvotes = 0;
-      for (const question of questions) {
-        const foundAnswer = question.answers.find(a => a.id === answerId);
-        if (foundAnswer) {
-          currentUpvotes = foundAnswer.upvotes;
-          break;
-        }
-        if (question.aiAnswer?.id === answerId) {
-          currentUpvotes = question.aiAnswer.upvotes;
-          break;
-        }
-      }
-
-      const newUpvotes = isCurrentlyUpvoted ? currentUpvotes - 1 : currentUpvotes + 1;
-      
-      // Atomic +/-1 so concurrent votes don't overwrite each other.
-      await updateDoc(answerRef, {
-        upvotedBy: isCurrentlyUpvoted ? arrayRemove(user.uid) : arrayUnion(user.uid),
-        upvotes: increment(isCurrentlyUpvoted ? -1 : 1)
-      });
-
-      setQuestions(prevQuestions =>
-        prevQuestions.map(question => ({
-          ...question,
-          answers: question.answers.map(answer => {
-            if (answer.id === answerId) {
-              return {
-                ...answer,
-                upvotes: newUpvotes,
-                upvotedBy: isCurrentlyUpvoted 
-                  ? answer.upvotedBy.filter(id => id !== user.uid)
-                  : [...answer.upvotedBy, user.uid]
-              };
-            }
-            return answer;
-          }),
-          aiAnswer: question.aiAnswer?.id === answerId ? {
-            ...question.aiAnswer,
-            upvotes: newUpvotes,
-            upvotedBy: isCurrentlyUpvoted 
-              ? question.aiAnswer.upvotedBy.filter(id => id !== user.uid)
-              : [...question.aiAnswer.upvotedBy, user.uid]
-          } : question.aiAnswer
-        }))
-      );
-    } catch (error) {
-      console.error('Error updating upvote:', error);
-    }
-  };
-
-  // Keyed by question id (not list position): the rendered list is filtered,
-  // so positions don't match the full `questions` array.
-  const updateQuestion = (questionId: string, patch: Partial<QuestionWithAnswers>) =>
-    setQuestions(prev => prev.map(q => (q.id === questionId ? { ...q, ...patch } : q)));
-
-  const toggleAnswers = (questionId: string) =>
-    setQuestions(prev => prev.map(q => (q.id === questionId ? { ...q, showAnswers: !q.showAnswers } : q)));
-
-  // Admin: generate the ideal solution, or replace an existing one (regenerate).
-  const generateAIAnswer = async (questionId: string, regenerate = false) => {
-    if (!isAdmin) return;
-    const question = questions.find(q => q.id === questionId);
-    if (!question || question.loadingAI || (question.aiAnswer && !regenerate)) return;
-    if (regenerate && !confirm('Replace the current solution for everyone? Its upvotes will be reset.')) return;
-
-    updateQuestion(questionId, { loadingAI: true });
-    try {
-      // Generated and saved server-side (admin-only route).
-      const { answer: aiAnswer } = await authedFetch<{ answer: Answer }>('/api/ai/case-analysis', {
-        body: { questionId, regenerate }
-      });
-      updateQuestion(questionId, { aiAnswer, loadingAI: false });
-    } catch (error) {
-      console.error('Error generating ideal solution:', error);
-      alert(error instanceof Error ? error.message : 'Failed to generate the ideal solution. Please try again.');
-      updateQuestion(questionId, { loadingAI: false });
-    }
-  };
-
-  // NEW: Open AI Feedback Modal for user's own answer
-  const openFeedbackModal = (
-    answerId: string,
-    questionId: string,
-    questionTitle: string,
-    questionDescription: string,
-    userAnswer: string
-  ) => {
-    setSelectedAnswerForFeedback({
-      answerId,
-      questionId,
-      questionTitle,
-      questionDescription,
-      userAnswer
-    });
-    setFeedbackModalOpen(true);
-  };
-
-  const closeFeedbackModal = () => {
-    setFeedbackModalOpen(false);
-    setSelectedAnswerForFeedback(null);
-  };
-
-  const filteredQuestions = questions.filter(question => {
-    const matchesType = filter.type === 'all' || question.type === filter.type;
-    const matchesDifficulty = filter.difficulty === 'all' || question.difficulty === filter.difficulty;
-    return matchesType && matchesDifficulty;
-  });
-
-  const formatDate = (date: any) => {
-    if (!date) return '';
-    try {
-      return new Date(date.toDate()).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric'
-      });
-    } catch (error) {
-      return new Date(date).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric'
-      });
-    }
-  };
-
-  const getDifficultyColor = (difficulty: string) => {
-    switch (difficulty) {
-      case 'easy': return 'bg-blue-100 text-blue-800';
-      case 'medium': return 'bg-yellow-100 text-yellow-800';
-      case 'hard': return 'bg-red-100 text-red-800';
-      default: return 'bg-gray-100 text-gray-800';
-    }
-  };
-
-  const getTypeColor = (type: string) => {
-    switch (type) {
-      case 'consulting': return 'bg-green-100 text-green-800';
-      case 'product': return 'bg-purple-100 text-purple-800';
-      default: return 'bg-gray-100 text-gray-800';
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="text-center py-8">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto mb-4"></div>
-        <p className="text-gray-600">Loading past questions...</p>
-      </div>
+  const filtered = useMemo(() => {
+    const q = search.toLowerCase();
+    return cases.filter(
+      (c) =>
+        (type === 'all' || c.type === type) &&
+        (difficulty === 'all' || c.difficulty === difficulty) &&
+        (status === 'all' || (status === 'solved') === c.solvedByMe) &&
+        (!q || c.title.toLowerCase().includes(q) || c.description.toLowerCase().includes(q))
     );
-  }
+  }, [cases, type, difficulty, status, search]);
+
+  const solvedCount = cases.filter((c) => c.solvedByMe).length;
+  const filtersActive = type !== 'all' || difficulty !== 'all' || status !== 'all' || !!search;
+
+  const chip = (active: boolean) =>
+    `rounded-full px-3 py-1.5 text-sm font-medium transition ${
+      active ? 'bg-gray-900 text-white' : 'bg-white text-gray-600 ring-1 ring-gray-200 hover:bg-gray-50'
+    }`;
 
   return (
-    <div className="max-w-6xl mx-auto">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-900 mb-2">Past Questions</h1>
-        <p className="text-gray-600">Practice with previous case studies and learn from others</p>
-      </div>
-
-      <div className="bg-white rounded-lg shadow-sm p-6 mb-8">
-        <div className="flex items-center space-x-2 mb-4">
-          <Filter className="w-5 h-5 text-gray-600" />
-          <h2 className="text-lg font-semibold">Filters</h2>
-        </div>
-        
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Type</label>
-            <select
-              value={filter.type}
-              onChange={(e) => setFilter({ ...filter, type: e.target.value as any })}
-              className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-            >
-              <option value="all">All Types</option>
-              <option value="consulting">Consulting</option>
-              <option value="product">Product</option>
-            </select>
-          </div>
-          
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Difficulty</label>
-            <select
-              value={filter.difficulty}
-              onChange={(e) => setFilter({ ...filter, difficulty: e.target.value as any })}
-              className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-            >
-              <option value="all">All Difficulties</option>
-              <option value="easy">Easy</option>
-              <option value="medium">Medium</option>
-              <option value="hard">Hard</option>
-            </select>
-          </div>
+    <div className="mx-auto max-w-4xl">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-3xl font-bold text-gray-900">Past cases</h1>
+          <p className="mt-1 text-gray-600">
+            {loading ? 'Loading…' : `You've solved ${solvedCount} of ${cases.length} cases.`}
+          </p>
         </div>
       </div>
 
-      <div className="space-y-6">
-        {filteredQuestions.length === 0 ? (
-          <div className="bg-white rounded-lg shadow-sm p-8 text-center">
-            <MessageSquare className="w-16 h-16 text-gray-400 mx-auto mb-4" />
-            <h3 className="text-xl font-semibold text-gray-900 mb-2">No Questions Found</h3>
-            <p className="text-gray-600">Try adjusting your filters or check back later for new questions.</p>
-          </div>
-        ) : (
-          filteredQuestions.map((question, index) => (
-            <div key={question.id} className="bg-white rounded-lg shadow-sm border border-gray-100">
-              <div className="p-6 border-b border-gray-100">
-                <div className="flex items-start justify-between mb-4">
-                  <div className="flex-1">
-                    <h3 className="text-xl font-semibold text-gray-900 mb-2">{question.title}</h3>
-                    <p className="text-gray-600 leading-relaxed whitespace-pre-wrap">
-                      {question.description}
-                    </p>
-                  </div>
-                </div>
-                
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-3">
-                    <span className={`px-3 py-1 rounded-full text-sm font-medium ${getTypeColor(question.type)}`}>
-                      {question.type.charAt(0).toUpperCase() + question.type.slice(1)}
-                    </span>
-                    <span className={`px-3 py-1 rounded-full text-sm font-medium ${getDifficultyColor(question.difficulty)}`}>
-                      {question.difficulty.charAt(0).toUpperCase() + question.difficulty.slice(1)}
-                    </span>
-                    <div className="flex items-center space-x-1 text-sm text-gray-500">
-                      <Calendar className="w-4 h-4" />
-                      <span>{formatDate(question.datePosted)}</span>
-                    </div>
-                  </div>
-                  
-                  <div className="flex items-center gap-4">
-                    <button
-                      onClick={() => toggleAnswers(question.id)}
-                      className="flex items-center space-x-2 text-blue-600 hover:text-blue-700 font-medium transition duration-200"
-                    >
-                      <MessageSquare className="w-4 h-4" />
-                      <span>{question.answers.length} Solutions</span>
-                      {question.showAnswers ? (
-                        <ChevronUp className="w-4 h-4" />
-                      ) : (
-                        <ChevronDown className="w-4 h-4" />
-                      )}
-                    </button>
-                    <Link
-                      href={`/case/${question.id}`}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-blue-700"
-                    >
-                      Open case <ArrowRight className="w-4 h-4" />
-                    </Link>
-                  </div>
-                </div>
-              </div>
+      {/* Filters: one row above the list */}
+      <div className="mb-4 space-y-3">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="search"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="Search cases by title or description"
+            aria-label="Search cases"
+            className="w-full rounded-xl border border-gray-200 bg-white py-2.5 pl-9 pr-3 focus:border-transparent focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {(['all', 'consulting', 'product'] as const).map((t) => (
+            <button key={t} onClick={() => setFilter('type', t)} aria-pressed={type === t} className={chip(type === t)}>
+              {t === 'all' ? 'All types' : capitalize(t)}
+            </button>
+          ))}
+          <select
+            value={difficulty}
+            onChange={(e) => setFilter('difficulty', e.target.value)}
+            aria-label="Difficulty"
+            className="rounded-full border-0 bg-white py-1.5 pl-3 pr-8 text-sm font-medium text-gray-700 ring-1 ring-gray-200 focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="all">Any difficulty</option>
+            <option value="easy">Easy</option>
+            <option value="medium">Medium</option>
+            <option value="hard">Hard</option>
+          </select>
+          <select
+            value={status}
+            onChange={(e) => setFilter('status', e.target.value)}
+            aria-label="Solved status"
+            className="rounded-full border-0 bg-white py-1.5 pl-3 pr-8 text-sm font-medium text-gray-700 ring-1 ring-gray-200 focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="all">Solved and unsolved</option>
+            <option value="unsolved">Unsolved only</option>
+            <option value="solved">Solved only</option>
+          </select>
+          {filtersActive && (
+            <button
+              onClick={() => router.replace({ pathname: router.pathname }, undefined, { shallow: true, scroll: false })}
+              className="inline-flex items-center gap-1 text-sm font-medium text-gray-500 hover:text-gray-800"
+            >
+              <X className="h-4 w-4" /> Clear
+            </button>
+          )}
+        </div>
+      </div>
 
-              {question.showAnswers && (
-                <div className="p-6">
-                  {question.loadingAI && (
-                    <div className="mb-6 p-4 bg-gradient-to-r from-purple-50 to-blue-50 border border-purple-200 rounded-lg">
-                      <div className="flex items-center space-x-2 mb-3">
-                        <Loader className="w-5 h-5 text-purple-600 animate-spin" />
-                        <Bot className="w-5 h-5 text-purple-600" />
-                        <span className="font-semibold text-purple-900">AI Assistant</span>
-                        <span className="px-2 py-1 text-xs bg-purple-100 text-purple-700 rounded-full">
-                          Generating...
-                        </span>
-                      </div>
-                      <p className="text-purple-700">Writing the ideal solution… this usually takes 30–60 seconds.</p>
-                    </div>
-                  )}
-
-                  {question.aiAnswer && (
-                    <div className="mb-6 p-4 bg-gradient-to-r from-purple-50 to-blue-50 border border-purple-200 rounded-lg">
-                      <div className="flex items-center justify-between mb-3">
-                        <div className="flex items-center space-x-2">
-                          <Bot className="w-5 h-5 text-purple-600" />
-                          <span className="font-semibold text-purple-900">Ideal solution</span>
-                          <span className="px-2 py-1 text-xs bg-purple-100 text-purple-700 rounded-full">
-                            AI Generated
+      {loading ? (
+        <div className="space-y-2">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="h-24 animate-pulse rounded-xl bg-gray-100" />
+          ))}
+        </div>
+      ) : error ? (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center text-red-800">
+          Couldn't load cases. Please check your connection and refresh.
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="rounded-xl border border-gray-100 bg-white p-10 text-center">
+          <MessageSquare className="mx-auto mb-3 h-10 w-10 text-gray-300" />
+          <p className="font-medium text-gray-900">No cases match these filters</p>
+          <p className="mt-1 text-sm text-gray-600">Try a different search or clear the filters.</p>
+        </div>
+      ) : (
+        <>
+          <p className="mb-2 text-sm text-gray-500">
+            {filtersActive ? `Showing ${filtered.length} of ${cases.length} cases` : `${cases.length} cases, newest first`}
+          </p>
+          <ul className="divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm">
+            {filtered.map((c) => (
+              <li key={c.id}>
+                <Link href={`/case/${c.id}`} className="group flex gap-3 p-4 transition hover:bg-gray-50 sm:p-5">
+                  <span className="mt-0.5 flex-shrink-0" title={c.solvedByMe ? 'You solved this' : 'Not solved yet'}>
+                    {c.solvedByMe ? (
+                      <CheckCircle2 className="h-5 w-5 text-emerald-500" aria-label="Solved" />
+                    ) : (
+                      <Circle className="h-5 w-5 text-gray-300" aria-label="Not solved" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-3">
+                      <h2 className="font-semibold text-gray-900 group-hover:text-blue-700">
+                        {c.title}
+                        {c.isActive && (
+                          <span className="ml-2 rounded-full bg-gradient-to-r from-orange-500 to-rose-500 px-2 py-0.5 align-middle text-[10px] font-bold uppercase tracking-wide text-white">
+                            Today
                           </span>
-                          {isAdmin && !question.loadingAI && (
-                            <button
-                              onClick={() => generateAIAnswer(question.id, true)}
-                              className={`ml-1 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium ${
-                                question.aiAnswer.solutionFormat
-                                  ? 'text-gray-500 hover:bg-white hover:text-gray-700'
-                                  : 'bg-amber-600 text-white hover:bg-amber-700'
-                              }`}
-                              title={question.aiAnswer.solutionFormat ? 'Regenerate' : 'Older-style analysis: regenerate as a full ideal solution'}
-                            >
-                              <RefreshCw className="w-3.5 h-3.5" />
-                              {question.aiAnswer.solutionFormat ? 'Regenerate' : 'Regenerate as ideal solution'}
-                            </button>
-                          )}
-                        </div>
-                        <button
-                          onClick={() => handleUpvote(
-                            question.aiAnswer!.id, 
-                            question.aiAnswer!.upvotedBy.includes(user?.uid || '')
-                          )}
-                          className={`flex items-center space-x-1 px-3 py-1 rounded-full transition duration-200 ${
-                            question.aiAnswer!.upvotedBy.includes(user?.uid || '')
-                              ? 'bg-purple-100 text-purple-700'
-                              : 'bg-white text-gray-600 hover:bg-purple-50'
-                          }`}
-                        >
-                          <ThumbsUp className="w-4 h-4" />
-                          <span>{question.aiAnswer.upvotes}</span>
-                        </button>
-                      </div>
-                      <div className={question.loadingAI ? 'opacity-50' : ''}>
-                        <Markdown text={question.aiAnswer.content} />
-                      </div>
+                        )}
+                      </h2>
+                      <span className="flex flex-shrink-0 items-center gap-2 text-xs text-gray-500">
+                        {formatDate(c.datePosted)}
+                        <ArrowRight className="h-4 w-4 text-gray-300 transition group-hover:translate-x-0.5 group-hover:text-blue-600" />
+                      </span>
                     </div>
-                  )}
-
-                  {isAdmin && !question.aiAnswer && !question.loadingAI && (
-                    <div className="mb-6 p-4 bg-white border-2 border-dashed border-purple-200 rounded-lg">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center space-x-2">
-                          <Shield className="w-5 h-5 text-purple-600" />
-                          <span className="font-medium text-gray-900">Admin Controls</span>
-                        </div>
-                        <button
-                          onClick={() => generateAIAnswer(question.id)}
-                          className="flex items-center space-x-2 bg-gradient-to-r from-purple-500 to-blue-500 hover:from-purple-600 hover:to-blue-600 text-white font-medium py-2 px-4 rounded-lg transition duration-200"
-                        >
-                          <Sparkles className="w-4 h-4" />
-                          <span>Generate ideal solution</span>
-                        </button>
-                      </div>
+                    <p className="mt-1 line-clamp-2 text-sm text-gray-600">{c.description}</p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                      <span className={`rounded-full px-2 py-0.5 font-medium ring-1 ${typeStyle[c.type] || ''}`}>
+                        {capitalize(c.type)}
+                      </span>
+                      <span className={`rounded-full px-2 py-0.5 font-medium ring-1 ${difficultyStyle[c.difficulty] || ''}`}>
+                        {capitalize(c.difficulty)}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-gray-500">
+                        <MessageSquare className="h-3.5 w-3.5" />
+                        {c.solutions} solution{c.solutions === 1 ? '' : 's'}
+                      </span>
+                      {c.hasIdeal && (
+                        <span className="inline-flex items-center gap-1 text-purple-700">
+                          <Bot className="h-3.5 w-3.5" /> Ideal answer
+                        </span>
+                      )}
                     </div>
-                  )}
-
-                  {/* NEW: Similar Cases Component
-                  <div className="mb-6">
-                    <SimilarCases
-                      questionId={question.id}
-                      questionTitle={question.title}
-                      questionDescription={question.description}
-                      questionType={question.type}
-                      questionDifficulty={question.difficulty}
-                    />
-                  </div> */}
-
-                  {question.answers.length > 0 ? (
-                    <div className="space-y-4">
-                      <h4 className="text-lg font-semibold text-gray-900 mb-4">
-                        Community Solutions ({question.answers.length})
-                      </h4>
-                      {question.answers
-                        .sort((a, b) => b.upvotes - a.upvotes)
-                        .map((answer) => {
-                          const isUserAnswer = answer.userId === user?.uid;
-                          
-                          return (
-                            <div key={answer.id} className="p-4 bg-gray-50 rounded-lg border border-gray-200">
-                              <div className="flex items-center justify-between mb-3">
-                                <div className="flex items-center space-x-2">
-                                  <User className="w-4 h-4 text-gray-600" />
-                                  <span className="font-medium text-gray-900">{answer.userDisplayName}</span>
-                                  {isUserAnswer && (
-                                    <span className="px-2 py-1 text-xs bg-blue-100 text-blue-700 rounded-full">
-                                      Your Answer
-                                    </span>
-                                  )}
-                                  <span className="text-sm text-gray-500">
-                                    {formatDate(answer.createdAt)}
-                                  </span>
-                                </div>
-                                <div className="flex items-center space-x-2">
-                                  {/* AI FEEDBACK BUTTON - Only show for user's own answer */}
-                                  {isUserAnswer && (
-                                    <button
-                                      onClick={() => openFeedbackModal(
-                                        answer.id,
-                                        question.id,
-                                        question.title,
-                                        question.description,
-                                        answer.content
-                                      )}
-                                      className="flex items-center space-x-1 px-3 py-1 bg-gradient-to-r from-purple-100 to-blue-100 hover:from-purple-200 hover:to-blue-200 text-purple-700 rounded-full transition duration-200 text-sm font-medium"
-                                    >
-                                      <Sparkles className="w-3 h-3" />
-                                      <span>AI Feedback</span>
-                                    </button>
-                                  )}
-                                  
-                                  <button
-                                    onClick={() => handleUpvote(
-                                      answer.id, 
-                                      answer.upvotedBy.includes(user?.uid || '')
-                                    )}
-                                    className={`flex items-center space-x-1 px-3 py-1 rounded-full transition duration-200 ${
-                                      answer.upvotedBy.includes(user?.uid || '')
-                                        ? 'bg-blue-100 text-blue-700'
-                                        : 'bg-white text-gray-600 hover:bg-blue-50'
-                                    }`}
-                                  >
-                                    <ThumbsUp className="w-4 h-4" />
-                                    <span>{answer.upvotes}</span>
-                                  </button>
-                                </div>
-                              </div>
-                              <p className="text-gray-800 whitespace-pre-wrap leading-relaxed">
-                                {answer.content}
-                              </p>
-                            </div>
-                          );
-                        })}
-                    </div>
-                  ) : (
-                    <div className="text-center py-8 text-gray-500">
-                      <MessageSquare className="w-12 h-12 mx-auto mb-2 opacity-50" />
-                      <p>No community solutions yet.</p>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          ))
-        )}
-      </div>
-
-      {/* AI FEEDBACK MODAL */}
-      {selectedAnswerForFeedback && (
-        <AIFeedbackModal
-          isOpen={feedbackModalOpen}
-          onClose={closeFeedbackModal}
-          answerId={selectedAnswerForFeedback.answerId}
-          questionId={selectedAnswerForFeedback.questionId}
-          questionTitle={selectedAnswerForFeedback.questionTitle}
-          questionDescription={selectedAnswerForFeedback.questionDescription}
-          userAnswer={selectedAnswerForFeedback.userAnswer}
-        />
+                  </div>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </div>
   );
 }
-
-
-// import { useState, useEffect } from 'react';
-// import { useAuth } from '../hooks/useAuth';
-// import { db } from '../lib/firebase';
-// import { isUserAdmin } from '../lib/adminConfig';
-// import { 
-//   collection, 
-//   query, 
-//   orderBy, 
-//   getDocs, 
-//   where,
-//   doc,
-//   updateDoc,
-//   arrayUnion,
-//   arrayRemove,
-//   addDoc,
-//   serverTimestamp
-// } from 'firebase/firestore';
-// import { Question, Answer } from '../types';
-// import { geminiService } from '../lib/gemini';
-// import { 
-//   Calendar, 
-//   MessageSquare, 
-//   ThumbsUp, 
-//   User, 
-//   Filter,
-//   ChevronDown,
-//   ChevronUp,
-//   Sparkles,
-//   Loader,
-//   Bot,
-//   Shield
-// } from 'lucide-react';
-
-// interface QuestionWithAnswers extends Question {
-//   answers: Answer[];
-//   aiAnswer?: Answer;
-//   showAnswers: boolean;
-//   loadingAI: boolean;
-// }
-
-// export default function PastQuestions() {
-//   const { user } = useAuth();
-//   const [questions, setQuestions] = useState<QuestionWithAnswers[]>([]);
-//   const [loading, setLoading] = useState(true);
-//   const [isAdmin, setIsAdmin] = useState(false);
-//   const [filter, setFilter] = useState<{
-//     type: 'all' | 'consulting' | 'product';
-//     difficulty: 'all' | 'easy' | 'medium' | 'hard';
-//   }>({
-//     type: 'all',
-//     difficulty: 'all'
-//   });
-
-//   useEffect(() => {
-//   if (user) {
-//     checkAdminStatus();
-//     fetchQuestionsAndAnswers();
-//   }
-//   }, [user]);
-
-//   const checkAdminStatus = () => {
-//     if (user?.email) {
-//       setIsAdmin(isUserAdmin(user.email));
-//     }
-//   };
-
-//   const fetchQuestionsAndAnswers = async () => {
-//     try {
-//       // Fetch all questions
-//       const questionsRef = collection(db, 'questions');
-//       const questionsQuery = query(questionsRef, orderBy('datePosted', 'desc'));
-//       const questionsSnapshot = await getDocs(questionsQuery);
-
-//       // Fetch all answers (including AI answers)
-//       const answersRef = collection(db, 'answers');
-//       const answersQuery = query(answersRef, orderBy('createdAt', 'desc'));
-//       const answersSnapshot = await getDocs(answersQuery);
-
-//       const answersData = answersSnapshot.docs.map(doc => ({
-//         id: doc.id,
-//         ...doc.data()
-//       })) as Answer[];
-
-//       const questionsData: QuestionWithAnswers[] = questionsSnapshot.docs.map(doc => {
-//         const questionData = { id: doc.id, ...doc.data() } as Question;
-        
-//         // Separate AI answers from user answers
-//         const allAnswers = answersData.filter(answer => answer.questionId === questionData.id);
-//         const aiAnswer = allAnswers.find(answer => answer.userId === 'ai-assistant');
-//         const userAnswers = allAnswers.filter(answer => answer.userId !== 'ai-assistant');
-        
-//         return {
-//           ...questionData,
-//           answers: userAnswers,
-//           aiAnswer: aiAnswer, // This will be undefined if no AI answer exists
-//           showAnswers: false,
-//           loadingAI: false
-//         };
-//       });
-
-//       setQuestions(questionsData);
-//     } catch (error) {
-//       console.error('Error fetching questions and answers:', error);
-//     } finally {
-//       setLoading(false);
-//     }
-//   };
-
-//   const handleUpvote = async (answerId: string, isCurrentlyUpvoted: boolean) => {
-//     if (!user) return;
-
-//     try {
-//       const answerRef = doc(db, 'answers', answerId);
-      
-//       // Find the current answer to get the upvote count
-//       let currentUpvotes = 0;
-//       for (const question of questions) {
-//         const foundAnswer = question.answers.find(a => a.id === answerId);
-//         if (foundAnswer) {
-//           currentUpvotes = foundAnswer.upvotes;
-//           break;
-//         }
-//         if (question.aiAnswer?.id === answerId) {
-//           currentUpvotes = question.aiAnswer.upvotes;
-//           break;
-//         }
-//       }
-
-//       const newUpvotes = isCurrentlyUpvoted ? currentUpvotes - 1 : currentUpvotes + 1;
-      
-//       if (isCurrentlyUpvoted) {
-//         await updateDoc(answerRef, {
-//           upvotedBy: arrayRemove(user.uid),
-//           upvotes: newUpvotes
-//         });
-//       } else {
-//         await updateDoc(answerRef, {
-//           upvotedBy: arrayUnion(user.uid),
-//           upvotes: newUpvotes
-//         });
-//       }
-
-//       // Update local state
-//       setQuestions(prevQuestions =>
-//         prevQuestions.map(question => ({
-//           ...question,
-//           answers: question.answers.map(answer => {
-//             if (answer.id === answerId) {
-//               return {
-//                 ...answer,
-//                 upvotes: newUpvotes,
-//                 upvotedBy: isCurrentlyUpvoted 
-//                   ? answer.upvotedBy.filter(id => id !== user.uid)
-//                   : [...answer.upvotedBy, user.uid]
-//               };
-//             }
-//             return answer;
-//           }),
-//           aiAnswer: question.aiAnswer?.id === answerId ? {
-//             ...question.aiAnswer,
-//             upvotes: newUpvotes,
-//             upvotedBy: isCurrentlyUpvoted 
-//               ? question.aiAnswer.upvotedBy.filter(id => id !== user.uid)
-//               : [...question.aiAnswer.upvotedBy, user.uid]
-//           } : question.aiAnswer
-//         }))
-//       );
-//     } catch (error) {
-//       console.error('Error updating upvote:', error);
-//     }
-//   };
-
-//   const toggleAnswers = (questionIndex: number) => {
-//     setQuestions(prev => 
-//       prev.map((q, index) => 
-//         index === questionIndex 
-//           ? { ...q, showAnswers: !q.showAnswers }
-//           : q
-//       )
-//     );
-//   };
-
-//   const generateAIAnswer = async (questionIndex: number) => {
-//     if (!isAdmin) {
-//       alert('Only administrators can generate AI answers.');
-//       return;
-//     }
-
-//     const question = questions[questionIndex];
-    
-//     // Check if AI answer already exists
-//     if (question.aiAnswer) {
-//       alert('AI answer already exists for this question.');
-//       return;
-//     }
-    
-//     setQuestions(prev => 
-//       prev.map((q, index) => 
-//         index === questionIndex 
-//           ? { ...q, loadingAI: true }
-//           : q
-//       )
-//     );
-
-//     try {
-//       const aiResponse = await geminiService.generateCaseStudyResponse(
-//         question.title,
-//         question.description,
-//         question.type,
-//         question.difficulty
-//       );
-
-//       // Create AI answer document
-//       const aiAnswerRef = await addDoc(collection(db, 'answers'), {
-//         questionId: question.id,
-//         userId: 'ai-assistant',
-//         userDisplayName: 'AI Assistant',
-//         content: aiResponse.content,
-//         upvotes: 0,
-//         upvotedBy: [],
-//         createdAt: serverTimestamp(),
-//         isAIGenerated: true
-//       });
-
-//       const aiAnswer: Answer = {
-//         id: aiAnswerRef.id,
-//         questionId: question.id,
-//         userId: 'ai-assistant',
-//         userDisplayName: 'AI Assistant',
-//         content: aiResponse.content,
-//         upvotes: 0,
-//         upvotedBy: [],
-//         createdAt: new Date()
-//       };
-
-//       setQuestions(prev => 
-//         prev.map((q, index) => 
-//           index === questionIndex 
-//             ? { ...q, aiAnswer, loadingAI: false }
-//             : q
-//         )
-//       );
-//     } catch (error) {
-//       console.error('Error generating AI answer:', error);
-//       alert('Failed to generate AI answer. Please try again.');
-//       setQuestions(prev => 
-//         prev.map((q, index) => 
-//           index === questionIndex 
-//             ? { ...q, loadingAI: false }
-//             : q
-//         )
-//       );
-//     }
-//   };
-
-//   const filteredQuestions = questions.filter(question => {
-//     const matchesType = filter.type === 'all' || question.type === filter.type;
-//     const matchesDifficulty = filter.difficulty === 'all' || question.difficulty === filter.difficulty;
-//     return matchesType && matchesDifficulty;
-//   });
-
-//   const formatDate = (date: any) => {
-//     if (!date) return '';
-//     try {
-//       return new Date(date.toDate()).toLocaleDateString('en-US', {
-//         year: 'numeric',
-//         month: 'short',
-//         day: 'numeric'
-//       });
-//     } catch (error) {
-//       return new Date(date).toLocaleDateString('en-US', {
-//         year: 'numeric',
-//         month: 'short',
-//         day: 'numeric'
-//       });
-//     }
-//   };
-
-//   const getDifficultyColor = (difficulty: string) => {
-//     switch (difficulty) {
-//       case 'easy': return 'bg-blue-100 text-blue-800';
-//       case 'medium': return 'bg-yellow-100 text-yellow-800';
-//       case 'hard': return 'bg-red-100 text-red-800';
-//       default: return 'bg-gray-100 text-gray-800';
-//     }
-//   };
-
-//   const getTypeColor = (type: string) => {
-//     switch (type) {
-//       case 'consulting': return 'bg-green-100 text-green-800';
-//       case 'product': return 'bg-purple-100 text-purple-800';
-//       default: return 'bg-gray-100 text-gray-800';
-//     }
-//   };
-
-//   if (loading) {
-//     return (
-//       <div className="text-center py-8">
-//         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto mb-4"></div>
-//         <p className="text-gray-600">Loading past questions...</p>
-//       </div>
-//     );
-//   }
-
-//   return (
-//     <div className="max-w-6xl mx-auto">
-//       <div className="mb-8">
-//         <h1 className="text-3xl font-bold text-gray-900 mb-2">Past Questions</h1>
-//         <p className="text-gray-600">Practice with previous case studies and learn from others</p>
-//       </div>
-
-//       {/* Filters */}
-//       <div className="bg-white rounded-lg shadow-sm p-6 mb-8">
-//         <div className="flex items-center space-x-2 mb-4">
-//           <Filter className="w-5 h-5 text-gray-600" />
-//           <h2 className="text-lg font-semibold">Filters</h2>
-//         </div>
-        
-//         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-//           <div>
-//             <label className="block text-sm font-medium text-gray-700 mb-2">Type</label>
-//             <select
-//               value={filter.type}
-//               onChange={(e) => setFilter({ ...filter, type: e.target.value as any })}
-//               className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-//             >
-//               <option value="all">All Types</option>
-//               <option value="consulting">Consulting</option>
-//               <option value="product">Product</option>
-//             </select>
-//           </div>
-          
-//           <div>
-//             <label className="block text-sm font-medium text-gray-700 mb-2">Difficulty</label>
-//             <select
-//               value={filter.difficulty}
-//               onChange={(e) => setFilter({ ...filter, difficulty: e.target.value as any })}
-//               className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-//             >
-//               <option value="all">All Difficulties</option>
-//               <option value="easy">Easy</option>
-//               <option value="medium">Medium</option>
-//               <option value="hard">Hard</option>
-//             </select>
-//           </div>
-//         </div>
-//       </div>
-
-//       {/* Questions List */}
-//       <div className="space-y-6">
-//         {filteredQuestions.length === 0 ? (
-//           <div className="bg-white rounded-lg shadow-sm p-8 text-center">
-//             <MessageSquare className="w-16 h-16 text-gray-400 mx-auto mb-4" />
-//             <h3 className="text-xl font-semibold text-gray-900 mb-2">No Questions Found</h3>
-//             <p className="text-gray-600">Try adjusting your filters or check back later for new questions.</p>
-//           </div>
-//         ) : (
-//           filteredQuestions.map((question, index) => (
-//             <div key={question.id} className="bg-white rounded-lg shadow-sm border border-gray-100">
-//               {/* Question Header */}
-//               <div className="p-6 border-b border-gray-100">
-//                 <div className="flex items-start justify-between mb-4">
-//                   <div className="flex-1">
-//                     <h3 className="text-xl font-semibold text-gray-900 mb-2">{question.title}</h3>
-//                     <p className="text-gray-600 leading-relaxed whitespace-pre-wrap">
-//                       {question.description}
-//                     </p>
-//                   </div>
-//                 </div>
-                
-//                 <div className="flex items-center justify-between">
-//                   <div className="flex items-center space-x-3">
-//                     <span className={`px-3 py-1 rounded-full text-sm font-medium ${getTypeColor(question.type)}`}>
-//                       {question.type.charAt(0).toUpperCase() + question.type.slice(1)}
-//                     </span>
-//                     <span className={`px-3 py-1 rounded-full text-sm font-medium ${getDifficultyColor(question.difficulty)}`}>
-//                       {question.difficulty.charAt(0).toUpperCase() + question.difficulty.slice(1)}
-//                     </span>
-//                     <div className="flex items-center space-x-1 text-sm text-gray-500">
-//                       <Calendar className="w-4 h-4" />
-//                       <span>{formatDate(question.datePosted)}</span>
-//                     </div>
-//                   </div>
-                  
-//                   <button
-//                     onClick={() => toggleAnswers(question.id)}
-//                     className="flex items-center space-x-2 text-blue-600 hover:text-blue-700 font-medium transition duration-200"
-//                   >
-//                     <MessageSquare className="w-4 h-4" />
-//                     <span>{question.answers.length} Solutions</span>
-//                     {question.showAnswers ? (
-//                       <ChevronUp className="w-4 h-4" />
-//                     ) : (
-//                       <ChevronDown className="w-4 h-4" />
-//                     )}
-//                   </button>
-//                 </div>
-//               </div>
-
-//               {/* Answers Section */}
-//               {question.showAnswers && (
-//                 <div className="p-6">
-//                   {/* AI Answer Loading State */}
-//                   {question.loadingAI && (
-//                     <div className="mb-6 p-4 bg-gradient-to-r from-purple-50 to-blue-50 border border-purple-200 rounded-lg">
-//                       <div className="flex items-center space-x-2 mb-3">
-//                         <Loader className="w-5 h-5 text-purple-600 animate-spin" />
-//                         <Bot className="w-5 h-5 text-purple-600" />
-//                         <span className="font-semibold text-purple-900">AI Assistant</span>
-//                         <span className="px-2 py-1 text-xs bg-purple-100 text-purple-700 rounded-full">
-//                           Generating...
-//                         </span>
-//                       </div>
-//                       <p className="text-purple-700">Generating expert analysis...</p>
-//                     </div>
-//                   )}
-
-//                   {/* Existing AI Answer */}
-//                   {question.aiAnswer && (
-//                     <div className="mb-6 p-4 bg-gradient-to-r from-purple-50 to-blue-50 border border-purple-200 rounded-lg">
-//                       <div className="flex items-center justify-between mb-3">
-//                         <div className="flex items-center space-x-2">
-//                           <Bot className="w-5 h-5 text-purple-600" />
-//                           <span className="font-semibold text-purple-900">AI Assistant</span>
-//                           <span className="px-2 py-1 text-xs bg-purple-100 text-purple-700 rounded-full">
-//                             AI Generated
-//                           </span>
-//                         </div>
-//                         <button
-//                           onClick={() => handleUpvote(
-//                             question.aiAnswer!.id, 
-//                             question.aiAnswer!.upvotedBy.includes(user?.uid || '')
-//                           )}
-//                           className={`flex items-center space-x-1 px-3 py-1 rounded-full transition duration-200 ${
-//                             question.aiAnswer!.upvotedBy.includes(user?.uid || '')
-//                               ? 'bg-purple-100 text-purple-700'
-//                               : 'bg-white text-gray-600 hover:bg-purple-50'
-//                           }`}
-//                         >
-//                           <ThumbsUp className="w-4 h-4" />
-//                           <span>{question.aiAnswer.upvotes}</span>
-//                         </button>
-//                       </div>
-//                       <div className="prose prose-purple max-w-none">
-//                         <p className="text-gray-800 whitespace-pre-wrap leading-relaxed">
-//                           {question.aiAnswer.content}
-//                         </p>
-//                       </div>
-//                     </div>
-//                   )}
-
-//                   {/* Admin: Generate AI Answer Button */}
-//                   {isAdmin && !question.aiAnswer && !question.loadingAI && (
-//                     <div className="mb-6 p-4 bg-white border-2 border-dashed border-purple-200 rounded-lg">
-//                       <div className="flex items-center justify-between">
-//                         <div className="flex items-center space-x-2">
-//                           <Shield className="w-5 h-5 text-purple-600" />
-//                           <span className="font-medium text-gray-900">Admin Controls</span>
-//                         </div>
-//                         <button
-//                           onClick={() => generateAIAnswer(question.id)}
-//                           className="flex items-center space-x-2 bg-gradient-to-r from-purple-500 to-blue-500 hover:from-purple-600 hover:to-blue-600 text-white font-medium py-2 px-4 rounded-lg transition duration-200"
-//                         >
-//                           <Sparkles className="w-4 h-4" />
-//                           <span>Generate AI Analysis</span>
-//                         </button>
-//                       </div>
-//                     </div>
-//                   )}
-
-//                   {/* User Answers */}
-//                   {question.answers.length > 0 ? (
-//                     <div className="space-y-4">
-//                       <h4 className="text-lg font-semibold text-gray-900 mb-4">
-//                         Community Solutions ({question.answers.length})
-//                       </h4>
-//                       {question.answers
-//                         .sort((a, b) => b.upvotes - a.upvotes)
-//                         .map((answer) => (
-//                         <div key={answer.id} className="p-4 bg-gray-50 rounded-lg border border-gray-200">
-//                           <div className="flex items-center justify-between mb-3">
-//                             <div className="flex items-center space-x-2">
-//                               <User className="w-4 h-4 text-gray-600" />
-//                               <span className="font-medium text-gray-900">{answer.userDisplayName}</span>
-//                               <span className="text-sm text-gray-500">
-//                                 {formatDate(answer.createdAt)}
-//                               </span>
-//                             </div>
-//                             <button
-//                               onClick={() => handleUpvote(
-//                                 answer.id, 
-//                                 answer.upvotedBy.includes(user?.uid || '')
-//                               )}
-//                               className={`flex items-center space-x-1 px-3 py-1 rounded-full transition duration-200 ${
-//                                 answer.upvotedBy.includes(user?.uid || '')
-//                                   ? 'bg-blue-100 text-blue-700'
-//                                   : 'bg-white text-gray-600 hover:bg-blue-50'
-//                               }`}
-//                             >
-//                               <ThumbsUp className="w-4 h-4" />
-//                               <span>{answer.upvotes}</span>
-//                             </button>
-//                           </div>
-//                           <p className="text-gray-800 whitespace-pre-wrap leading-relaxed">
-//                             {answer.content}
-//                           </p>
-//                         </div>
-//                       ))}
-//                     </div>
-//                   ) : (
-//                     <div className="text-center py-8 text-gray-500">
-//                       <MessageSquare className="w-12 h-12 mx-auto mb-2 opacity-50" />
-//                       <p>No community solutions yet.</p>
-//                     </div>
-//                   )}
-//                 </div>
-//               )}
-//             </div>
-//           ))
-//         )}
-//       </div>
-//     </div>
-//   );
-// }

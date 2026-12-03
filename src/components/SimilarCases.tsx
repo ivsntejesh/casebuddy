@@ -1,4 +1,5 @@
-// Similar cases (Pinecone). Each card links to the case's own page at /case/<id>.
+// Similar cases (Pinecone). Nothing is fetched until the user clicks "Show similar cases".
+// Each card links to the case's own page at /case/<id>.
 import { useState, useEffect } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { db } from '../lib/firebase';
@@ -40,16 +41,26 @@ export default function SimilarCases({
 }: SimilarCasesProps) {
   const { user } = useAuth();
   const [similarCases, setSimilarCases] = useState<SimilarCase[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [requested, setRequested] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [solvedCaseIds, setSolvedCaseIds] = useState<Set<string>>(new Set());
 
+  // Opening another case hides the list again until asked.
   useEffect(() => {
+    setRequested(false);
+    setSimilarCases([]);
+    setError(null);
+  }, [questionId]);
+
+  useEffect(() => {
+    if (!requested) return;
     fetchSimilarCases();
     if (user) {
       fetchUserSolvedCases();
     }
-  }, [questionId, user]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requested, questionId, user]);
 
   const fetchUserSolvedCases = async () => {
     if (!user) return;
@@ -155,6 +166,26 @@ export default function SimilarCases({
 
   const capitalize = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 
+  if (!requested) {
+    return (
+      <div className="rounded-2xl border border-purple-100 bg-gradient-to-br from-purple-50 to-blue-50 p-5 shadow-sm">
+        <div className="mb-3 flex items-start gap-3">
+          <Sparkles className="mt-0.5 h-5 w-5 flex-shrink-0 text-purple-600" />
+          <div>
+            <h3 className="font-semibold text-gray-900">Want more practice like this?</h3>
+            <p className="text-sm text-gray-600">Find related cases that use the same skills.</p>
+          </div>
+        </div>
+        <button
+          onClick={() => setRequested(true)}
+          className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-purple-600 px-4 py-2 text-sm font-medium text-white hover:bg-purple-700"
+        >
+          <Sparkles className="h-4 w-4" /> Show similar cases
+        </button>
+      </div>
+    );
+  }
+
   if (loading) {
     return (
       <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
@@ -195,7 +226,7 @@ export default function SimilarCases({
   }
 
   return (
-    <div className="rounded-2xl border border-purple-100 bg-gradient-to-br from-purple-50 to-blue-50 p-6 shadow-sm sm:p-8">
+    <div className="rounded-2xl border border-purple-100 bg-gradient-to-br from-purple-50 to-blue-50 p-5 shadow-sm">
       <div className="mb-1 flex items-center gap-2">
         <Sparkles className="h-5 w-5 text-purple-600" />
         <h3 className="text-lg font-semibold text-gray-900">Similar cases</h3>

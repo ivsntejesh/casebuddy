@@ -2,16 +2,14 @@ import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useAuth } from '../hooks/useAuth';
 import { db } from '../lib/firebase';
-import { isUserAdmin } from '../lib/adminConfig';
 import { feedbackService } from '../lib/feedbackService';
 import CaseWorkspace from './CaseWorkspace';
 import { collection, query, where, getDocs, limit, getCountFromServer } from 'firebase/firestore';
 import { Question } from '../types';
-import { BookOpen, CheckCircle2, ArrowRight, Sparkles, Award, Shield } from 'lucide-react';
+import { BookOpen, CheckCircle2, ArrowRight, Sparkles, Award } from 'lucide-react';
 
 export default function HomePage() {
   const { user } = useAuth();
-  const isAdmin = isUserAdmin(user?.email);
 
   const [loading, setLoading] = useState(true);
   const [todaysQuestion, setTodaysQuestion] = useState<Question | null>(null);
@@ -95,7 +93,7 @@ export default function HomePage() {
       </div>
 
       {/* Personal stats */}
-      <div className="mb-8 grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
         {[
           { label: 'Cases you solved', value: stats.solved, icon: CheckCircle2, tint: 'text-emerald-600 bg-emerald-50' },
           { label: 'Upvotes received', value: stats.upvotes, icon: Award, tint: 'text-amber-600 bg-amber-50' },
@@ -119,72 +117,26 @@ export default function HomePage() {
         ))}
       </div>
 
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
-        <div className="min-w-0 lg:col-span-2">
-          {todaysQuestion ? (
-            <CaseWorkspace
-              key={todaysQuestion.id}
-              question={todaysQuestion}
-              badge="Today's case"
-              onSolvedChange={onSolvedChange}
-            />
-          ) : (
-            <div className="rounded-2xl border border-gray-100 bg-white p-10 text-center shadow-sm">
-              <BookOpen className="mx-auto mb-4 h-14 w-14 text-gray-300" />
-              <h3 className="mb-2 text-xl font-semibold text-gray-900">No active case today</h3>
-              <p className="mb-5 text-gray-600">Check back tomorrow for a new challenge, or practice with past cases.</p>
-              <Link
-                href="/past-questions"
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700"
-              >
-                Practice past cases <ArrowRight className="h-4 w-4" />
-              </Link>
-            </div>
-          )}
+      {todaysQuestion ? (
+        <CaseWorkspace
+          key={todaysQuestion.id}
+          question={todaysQuestion}
+          badge="Today's case"
+          onSolvedChange={onSolvedChange}
+        />
+      ) : (
+        <div className="rounded-2xl border border-gray-100 bg-white p-10 text-center shadow-sm">
+          <BookOpen className="mx-auto mb-4 h-14 w-14 text-gray-300" />
+          <h3 className="mb-2 text-xl font-semibold text-gray-900">No active case today</h3>
+          <p className="mb-5 text-gray-600">Check back tomorrow for a new challenge, or practice with past cases.</p>
+          <Link
+            href="/past-questions"
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700"
+          >
+            Practice past cases <ArrowRight className="h-4 w-4" />
+          </Link>
         </div>
-
-        {/* Sidebar */}
-        <aside className="space-y-6">
-          <div className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm">
-            <h3 className="mb-4 font-semibold text-gray-900">Quick actions</h3>
-            <div className="space-y-2">
-              {[
-                { href: '/past-questions', label: 'Practice past cases', icon: BookOpen },
-                { href: '/profile', label: 'My progress', icon: Award },
-                ...(isAdmin ? [{ href: '/admin', label: 'Admin panel', icon: Shield }] : []),
-              ].map(({ href, label, icon: Icon }) => (
-                <Link
-                  key={href}
-                  href={href}
-                  className="flex items-center justify-between rounded-lg bg-gray-50 p-3 transition hover:bg-gray-100"
-                >
-                  <span className="flex items-center gap-3 font-medium text-gray-800">
-                    <Icon className="h-5 w-5 text-gray-500" /> {label}
-                  </span>
-                  <ArrowRight className="h-4 w-4 text-gray-400" />
-                </Link>
-              ))}
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-blue-100 bg-blue-50 p-6">
-            <h3 className="mb-3 font-semibold text-blue-900">Case interview tips</h3>
-            <ul className="space-y-2 text-sm text-blue-900/80">
-              {[
-                'Clarify the objective before solving',
-                'Lay out a clear structure up front',
-                'State your assumptions explicitly',
-                'Show your calculations',
-                'End with a crisp, actionable recommendation',
-              ].map((tip) => (
-                <li key={tip} className="flex gap-2">
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 flex-shrink-0 text-blue-500" /> {tip}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </aside>
-      </div>
+      )}
     </div>
   );
 }

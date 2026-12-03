@@ -9,7 +9,7 @@ import { db } from '../../lib/firebase';
 import { useAuth } from '../../hooks/useAuth';
 import CaseWorkspace from '../../components/CaseWorkspace';
 import { Question } from '../../types';
-import { ArrowLeft, BookOpen, Home } from 'lucide-react';
+import { ArrowLeft, BookOpen } from 'lucide-react';
 
 export default function CasePage() {
   const router = useRouter();
@@ -47,27 +47,18 @@ export default function CasePage() {
   const goBack = () => (window.history.length > 1 ? router.back() : router.push('/'));
 
   return (
-    <div className="mx-auto max-w-4xl">
+    <div className="mx-auto max-w-6xl">
       <Head>
         <title>{question ? `${question.title} · CaseBuddy` : 'Case · CaseBuddy'}</title>
       </Head>
 
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <button
-          onClick={goBack}
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-600 hover:text-gray-900"
-        >
-          <ArrowLeft className="h-4 w-4" /> Back
-        </button>
-        <nav className="flex items-center gap-4 text-sm font-medium">
-          <Link href="/" className="inline-flex items-center gap-1.5 text-gray-600 hover:text-gray-900">
-            <Home className="h-4 w-4" /> Today's case
-          </Link>
-          <Link href="/past-questions" className="inline-flex items-center gap-1.5 text-gray-600 hover:text-gray-900">
-            <BookOpen className="h-4 w-4" /> All cases
-          </Link>
-        </nav>
-      </div>
+      {/* The top navigation has Today / Past cases; this just goes back. */}
+      <button
+        onClick={goBack}
+        className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-gray-600 hover:text-gray-900"
+      >
+        <ArrowLeft className="h-4 w-4" /> Back
+      </button>
 
       {status === 'loading' && (
         <div className="animate-pulse space-y-4">

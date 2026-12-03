@@ -2,8 +2,10 @@ import { ReactNode, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { signInWithPopup, signOut } from 'firebase/auth';
 import { auth, db, googleProvider } from '../lib/firebase';
-import { User, LogOut, Calendar, AlertCircle } from 'lucide-react';
+import { LogOut, AlertCircle, Home, BookOpen, BarChart3, Shield } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter } from 'next/router';
+import { isUserAdmin } from '../lib/adminConfig';
 import { 
   collection, 
   addDoc, 
@@ -22,6 +24,7 @@ interface LayoutProps {
 
 export default function Layout({ children }: LayoutProps) {
   const { user, loading } = useAuth();
+  const router = useRouter();
   const [signInError, setSignInError] = useState<string>('');
   const [isSigningIn, setIsSigningIn] = useState(false);
 
@@ -183,34 +186,48 @@ export default function Layout({ children }: LayoutProps) {
       <nav className="bg-white shadow-sm border-b">
         <div className="max-w-6xl mx-auto px-4">
           <div className="flex justify-between items-center h-16">
-            <div className="flex items-center space-x-4">
-              <Link href="/" className="text-xl font-bold text-blue-600 hover:text-blue-700 transition duration-200">
+            <div className="flex min-w-0 items-center gap-2 sm:gap-6">
+              <Link href="/" className="flex-shrink-0 text-xl font-bold text-blue-600 hover:text-blue-700 transition duration-200">
                 CaseBuddy
               </Link>
-              <div className="hidden md:flex items-center space-x-1 text-sm text-gray-600">
-                <span>Welcome back,</span>
-                <span className="font-medium">{user.displayName?.split(' ')[0]}</span>
+              {/* Main sections. Labels collapse to icons on phones. */}
+              <div className="flex items-center gap-1">
+                {[
+                  { href: '/', label: 'Today', icon: Home, active: router.pathname === '/' },
+                  {
+                    href: '/past-questions',
+                    label: 'Past cases',
+                    icon: BookOpen,
+                    active: router.pathname === '/past-questions' || router.pathname.startsWith('/case/'),
+                  },
+                  { href: '/profile', label: 'My progress', icon: BarChart3, active: router.pathname === '/profile' },
+                  ...(isUserAdmin(user.email)
+                    ? [{ href: '/admin', label: 'Admin', icon: Shield, active: router.pathname === '/admin' }]
+                    : []),
+                ].map(({ href, label, icon: Icon, active }) => (
+                  <Link
+                    key={href}
+                    href={href}
+                    title={label}
+                    aria-label={label}
+                    aria-current={active ? 'page' : undefined}
+                    className={`inline-flex items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium transition duration-200 ${
+                      active ? 'bg-blue-50 text-blue-700' : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                    }`}
+                  >
+                    <Icon size={18} />
+                    <span className="hidden sm:inline">{label}</span>
+                  </Link>
+                ))}
               </div>
             </div>
-            <div className="flex items-center space-x-4">
-              <Link 
-                href="/profile" 
-                className="p-2 text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition duration-200"
-                title="Profile"
-              >
-                <User size={20} />
-              </Link>
-              <Link 
-                href="/past-questions" 
-                className="p-2 text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition duration-200"
-                title="Past Questions"
-              >
-                <Calendar size={20} />
-              </Link>
+            <div className="flex flex-shrink-0 items-center gap-2">
+              <span className="hidden text-sm text-gray-600 lg:inline">{user.displayName?.split(' ')[0]}</span>
               <button
                 onClick={handleSignOut}
                 className="p-2 text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition duration-200"
-                title="Sign Out"
+                title="Sign out"
+                aria-label="Sign out"
               >
                 <LogOut size={20} />
               </button>
