@@ -16,7 +16,7 @@ import { normalizeFeedback } from '../lib/feedbackParser';
 import { isUserAdmin } from '../lib/adminConfig';
 import { Answer, Question } from '../types';
 import { AIFeedback } from '../types/feedback';
-import { capitalize, difficultyStyle, formatDate, typeStyle } from './CaseWorkspace';
+import { capitalize, difficultyStyle, formatDate, typeStyle } from './ui';
 
 interface SolutionRow {
   answer: Answer;

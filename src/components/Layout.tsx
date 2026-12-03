@@ -6,17 +6,7 @@ import { LogOut, AlertCircle, Home, BookOpen, BarChart3, Shield } from 'lucide-r
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { isUserAdmin } from '../lib/adminConfig';
-import { 
-  collection, 
-  addDoc, 
-  getDocs, 
-  doc,
-  setDoc, 
-  updateDoc, 
-  serverTimestamp,
-  query,
-  orderBy
-} from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 
 interface LayoutProps {
   children: ReactNode;
@@ -33,32 +23,27 @@ export default function Layout({ children }: LayoutProps) {
     setSignInError('');
     
     try {
-      console.log('Attempting Google sign-in...');
-      console.log('Auth object:', auth);
-      console.log('Google provider:', googleProvider);
-      
       const result = await signInWithPopup(auth, googleProvider);
-      console.log('Sign-in successful:', result.user.displayName);
-      console.log('User:', result.user);
 
-      // NEW: Create/update user document in Firestore
+      // Keep the user document fresh. createdAt is written only the first time, so returning
+      // users aren't counted as new sign-ups in the admin dashboard.
       const userRef = doc(db, 'users', result.user.uid);
-      await setDoc(userRef, {
-        uid: result.user.uid,
-        email: result.user.email,
-        displayName: result.user.displayName,
-        photoURL: result.user.photoURL,
-        lastLogin: serverTimestamp(),
-        createdAt: serverTimestamp(), // Will only be set on first creation
-      }, { merge: true }); // merge: true prevents overwriting createdAt
-      
-      console.log('✅ User document created/updated in Firestore');
-
+      const existing = await getDoc(userRef);
+      await setDoc(
+        userRef,
+        {
+          uid: result.user.uid,
+          email: result.user.email,
+          displayName: result.user.displayName,
+          photoURL: result.user.photoURL,
+          lastLogin: serverTimestamp(),
+          ...(existing.exists() ? {} : { createdAt: serverTimestamp() }),
+        },
+        { merge: true }
+      );
     } catch (error: any) {
-      console.error('Detailed sign-in error:', error);
-      console.error('Error code:', error.code);
-      console.error('Error message:', error.message);
-      
+      console.error('Sign-in error:', error);
+
       let errorMessage = 'Sign-in failed. ';
       
       switch (error.code) {
@@ -97,15 +82,6 @@ export default function Layout({ children }: LayoutProps) {
       console.error('Error signing out:', error);
     }
   };
-
-  // Debug: Log Firebase config (without exposing sensitive data)
-  console.log('Firebase config check:', {
-    hasApiKey: !!process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
-    hasAuthDomain: !!process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
-    hasProjectId: !!process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
-    authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
-    projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID
-  });
 
   if (loading) {
     return (

@@ -1,257 +1,168 @@
-// src/components/AdminPanel.tsx - Complete code with Cloud Functions support
-
-import { useState, useEffect } from 'react';
+// Admin: the Cases tab (add a case, manage every case, maintain the similar-cases index)
+// and the AI & usage tab.
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { addDoc, collection, doc, getDocs, orderBy, query, serverTimestamp, updateDoc } from 'firebase/firestore';
+import {
+  AlertCircle,
+  CalendarCheck,
+  CheckCircle,
+  ExternalLink,
+  Loader2,
+  Plus,
+  Search,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { db } from '../lib/firebase';
 import { vectorDBService } from '../lib/vectordb';
 import { isUserAdmin } from '../lib/adminConfig';
 import AdminVectorDB from './AdminVectorDB';
 import AdminAnalytics from './AdminAnalytics';
-import { 
-  collection, 
-  addDoc, 
-  getDocs, 
-  doc, 
-  updateDoc, 
-  serverTimestamp,
-  query,
-  orderBy
-} from 'firebase/firestore';
+import { CaseTags, PageHeader, TodayBadge, card, formatDate } from './ui';
 import { Question } from '../types';
-import { 
-  Plus, 
-  Save, 
-  Eye, 
-  EyeOff, 
-  Calendar,
-  BookOpen,
-  AlertCircle,
-  CheckCircle,
-  RefreshCw,
-  Loader
-} from 'lucide-react';
+
+type CaseType = 'consulting' | 'product';
+type Difficulty = 'easy' | 'medium' | 'hard';
+
+const EMPTY_FORM = { title: '', description: '', type: 'consulting' as CaseType, difficulty: 'medium' as Difficulty, isActive: false };
+
+const inputClass =
+  'w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 focus:border-transparent focus:outline-none focus:ring-2 focus:ring-blue-500';
 
 export default function AdminPanel() {
   const { user } = useAuth();
   const [questions, setQuestions] = useState<Question[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{type: 'success' | 'error', text: string} | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [tab, setTab] = useState<'cases' | 'analytics'>('cases');
-  
-  // Form state
-  const [newQuestion, setNewQuestion] = useState({
-    title: '',
-    description: '',
-    type: 'consulting' as 'consulting' | 'product',
-    difficulty: 'medium' as 'easy' | 'medium' | 'hard',
-    isActive: false
-  });
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [search, setSearch] = useState('');
 
   // UI gate only. Real enforcement is in firestore.rules and the admin API routes.
   const isAdmin = isUserAdmin(user?.email);
 
   useEffect(() => {
-    if (isAdmin) {
-      fetchAllQuestions();
-    }
+    if (isAdmin) fetchAllQuestions();
   }, [isAdmin]);
+
+  // Messages disappear after 5 seconds.
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(null), 5000);
+    return () => clearTimeout(timer);
+  }, [message]);
 
   const fetchAllQuestions = async () => {
     try {
-      const questionsRef = collection(db, 'questions');
-      const q = query(questionsRef, orderBy('datePosted', 'desc'));
-      const snapshot = await getDocs(q);
-      
-      const questionsData = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as Question[];
-      
-      setQuestions(questionsData);
+      const snapshot = await getDocs(query(collection(db, 'questions'), orderBy('datePosted', 'desc')));
+      setQuestions(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as Question));
     } catch (error) {
       console.error('Error fetching questions:', error);
-      setMessage({ type: 'error', text: 'Failed to load questions' });
+      setMessage({ type: 'error', text: 'Failed to load cases' });
     } finally {
       setLoading(false);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
-  e.preventDefault();
-  if (!newQuestion.title.trim() || !newQuestion.description.trim()) {
-    setMessage({ type: 'error', text: 'Please fill in all required fields' });
-    return;
-  }
-
-  setSaving(true);
-  setMessage(null);
-
-  try {
-    // If setting this question as active, deactivate all others
-    if (newQuestion.isActive) {
-      const activeQuestions = questions.filter(q => q.isActive);
-      for (const question of activeQuestions) {
-        await updateDoc(doc(db, 'questions', question.id), { isActive: false });
-      }
+    e.preventDefault();
+    if (!form.title.trim() || !form.description.trim()) {
+      setMessage({ type: 'error', text: 'Please fill in the title and the case description' });
+      return;
     }
 
-    // Add question to Firestore
-    const docRef = await addDoc(collection(db, 'questions'), {
-      ...newQuestion,
-      datePosted: serverTimestamp(),
-      createdBy: user?.uid
-    });
-
-    console.log('✅ Question created with ID:', docRef.id);
-
-    // 🆕 AUTO-INDEX: Add to vector database
+    setSaving(true);
+    setMessage(null);
     try {
-      console.log('🔄 Auto-indexing case to vector database...');
-      
-      await vectorDBService.indexCase(
-        docRef.id,
-        newQuestion.title,
-        newQuestion.description,
-        newQuestion.type,
-        newQuestion.difficulty
-      );
-      
-      console.log('✅ Case indexed successfully!');
-      setMessage({ 
-        type: 'success', 
-        text: '✅ Question added and indexed for similar case recommendations!' 
-      });
-    } catch (indexError) {
-      console.error('⚠️ Failed to index case:', indexError);
-      setMessage({ 
-        type: 'success', 
-        text: '✅ Question added! (Note: Vector indexing failed - similar cases may not show immediately)' 
-      });
-    }
-
-    setNewQuestion({
-      title: '',
-      description: '',
-      type: 'consulting',
-      difficulty: 'medium',
-      isActive: false
-    });
-
-    // Refresh questions list
-    fetchAllQuestions();
-  } catch (error) {
-    console.error('Error adding question:', error);
-    setMessage({ type: 'error', text: 'Failed to add question. Please try again.' });
-  } finally {
-    setSaving(false);
-  }
-};
-
-  const toggleQuestionActive = async (questionId: string, currentActiveState: boolean) => {
-    try {
-      if (!currentActiveState) {
-        // If activating this question, deactivate all others
-        const activeQuestions = questions.filter(q => q.isActive && q.id !== questionId);
-        for (const question of activeQuestions) {
-          await updateDoc(doc(db, 'questions', question.id), { isActive: false });
+      // Only one case can be today's case.
+      if (form.isActive) {
+        for (const q of questions.filter((q) => q.isActive)) {
+          await updateDoc(doc(db, 'questions', q.id), { isActive: false });
         }
       }
 
-      await updateDoc(doc(db, 'questions', questionId), { 
-        isActive: !currentActiveState 
+      const docRef = await addDoc(collection(db, 'questions'), {
+        ...form,
+        datePosted: serverTimestamp(),
+        createdBy: user?.uid,
       });
 
-      // Update local state
-      setQuestions(questions.map(q => 
-        q.id === questionId 
-          ? { ...q, isActive: !currentActiveState }
-          : { ...q, isActive: currentActiveState ? q.isActive : false }
-      ));
+      // Add it to the similar-cases index right away.
+      try {
+        await vectorDBService.indexCase(docRef.id, form.title, form.description, form.type, form.difficulty);
+        setMessage({ type: 'success', text: 'Case added and indexed for similar-case recommendations.' });
+      } catch (indexError) {
+        console.error('Failed to index case:', indexError);
+        setMessage({
+          type: 'success',
+          text: 'Case added. Indexing for similar cases failed; run "Re-index all cases" below to retry.',
+        });
+      }
 
-      setMessage({ 
-        type: 'success', 
-        text: `Question ${!currentActiveState ? 'activated' : 'deactivated'} successfully!` 
+      setForm(EMPTY_FORM);
+      fetchAllQuestions();
+    } catch (error) {
+      console.error('Error adding question:', error);
+      setMessage({ type: 'error', text: 'Failed to add the case. Please try again.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleQuestionActive = async (questionId: string, currentlyActive: boolean) => {
+    setTogglingId(questionId);
+    try {
+      if (!currentlyActive) {
+        for (const q of questions.filter((q) => q.isActive && q.id !== questionId)) {
+          await updateDoc(doc(db, 'questions', q.id), { isActive: false });
+        }
+      }
+      await updateDoc(doc(db, 'questions', questionId), { isActive: !currentlyActive });
+
+      setQuestions((list) =>
+        list.map((q) =>
+          q.id === questionId ? { ...q, isActive: !currentlyActive } : { ...q, isActive: currentlyActive ? q.isActive : false }
+        )
+      );
+      setMessage({
+        type: 'success',
+        text: currentlyActive ? "Removed as today's case." : "Set as today's case.",
       });
     } catch (error) {
       console.error('Error updating question:', error);
-      setMessage({ type: 'error', text: 'Failed to update question status' });
+      setMessage({ type: 'error', text: "Failed to change today's case" });
+    } finally {
+      setTogglingId(null);
     }
   };
 
-  const formatDate = (date: any) => {
-    if (!date) return '';
-    try {
-      return new Date(date.toDate()).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric'
-      });
-    } catch (error) {
-      return new Date(date).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric'
-      });
-    }
-  };
-
-  const getDifficultyColor = (difficulty: string) => {
-    switch (difficulty) {
-      case 'easy': return 'bg-blue-100 text-blue-800';
-      case 'medium': return 'bg-yellow-100 text-yellow-800';
-      case 'hard': return 'bg-red-100 text-red-800';
-      default: return 'bg-gray-100 text-gray-800';
-    }
-  };
-
-  const getTypeColor = (type: string) => {
-    switch (type) {
-      case 'consulting': return 'bg-green-100 text-green-800';
-      case 'product': return 'bg-purple-100 text-purple-800';
-      default: return 'bg-gray-100 text-gray-800';
-    }
-  };
-
-  // Hide message after 5 seconds
-  useEffect(() => {
-    if (message) {
-      const timer = setTimeout(() => {
-        setMessage(null);
-      }, 5000);
-      return () => clearTimeout(timer);
-    }
-  }, [message]);
+  const today = questions.find((q) => q.isActive);
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return questions;
+    return questions.filter((c) => c.title.toLowerCase().includes(q) || c.description.toLowerCase().includes(q));
+  }, [questions, search]);
 
   if (!isAdmin) {
     return (
-      <div className="max-w-4xl mx-auto">
-        <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-center">
-          <AlertCircle className="w-12 h-12 text-red-500 mx-auto mb-4" />
-          <h2 className="text-xl font-semibold text-red-900 mb-2">Access Denied</h2>
+      <div className="mx-auto max-w-4xl">
+        <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center">
+          <AlertCircle className="mx-auto mb-4 h-12 w-12 text-red-500" />
+          <h2 className="mb-2 text-xl font-semibold text-red-900">Access denied</h2>
           <p className="text-red-700">You don't have permission to access the admin panel.</p>
         </div>
       </div>
     );
   }
 
-  if (loading) {
-    return (
-      <div className="text-center py-8">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto mb-4"></div>
-        <p className="text-gray-600">Loading admin panel...</p>
-      </div>
-    );
-  }
-
   return (
-    <div className="max-w-6xl mx-auto">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-900 mb-2">Admin Panel</h1>
-        <p className="text-gray-600">Manage case study questions and content</p>
-      </div>
+    <div className="mx-auto max-w-6xl">
+      <PageHeader title="Admin" subtitle="Add and schedule cases, and keep an eye on AI usage." />
 
-      <div className="mb-8 flex gap-1 border-b border-gray-200" role="tablist">
+      <div className="mb-6 flex gap-1 border-b border-gray-200" role="tablist">
         {([['cases', 'Cases'], ['analytics', 'AI & usage']] as const).map(([key, label]) => (
           <button
             key={key}
@@ -270,216 +181,206 @@ export default function AdminPanel() {
       {tab === 'analytics' && <AdminAnalytics />}
 
       {/* Kept mounted (just hidden) so form drafts survive switching tabs. */}
-      <div className={tab === 'cases' ? '' : 'hidden'}>
-      {/* Vector DB Management */}
-      <div className="mb-8">
-        <AdminVectorDB />
-      </div>
-
-      {/* Status Message */}
-      {message && (
-        <div className={`mb-6 p-4 rounded-lg flex items-center space-x-2 ${
-          message.type === 'success' 
-            ? 'bg-green-50 border border-green-200 text-green-800' 
-            : 'bg-red-50 border border-red-200 text-red-800'
-        }`}>
-          {message.type === 'success' ? (
-            <CheckCircle className="w-5 h-5" />
-          ) : (
-            <AlertCircle className="w-5 h-5" />
-          )}
-          <span>{message.text}</span>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        {/* Add New Question Form */}
-        <div className="bg-white rounded-lg shadow-sm p-6">
-          <div className="flex items-center space-x-2 mb-6">
-            <Plus className="w-6 h-6 text-blue-600" />
-            <h2 className="text-xl font-semibold">Add New Question</h2>
+      <div className={tab === 'cases' ? 'space-y-6' : 'hidden'}>
+        {/* 1. Add a case */}
+        <section className={`${card} p-6`}>
+          <div className="mb-5 flex items-center gap-2">
+            <Plus className="h-5 w-5 text-blue-600" />
+            <h2 className="text-lg font-semibold text-gray-900">Add a case</h2>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Question Title *
+              <label htmlFor="case-title" className="mb-1.5 block text-sm font-medium text-gray-700">
+                Title <span className="text-red-500">*</span>
               </label>
               <input
+                id="case-title"
                 type="text"
-                value={newQuestion.title}
-                onChange={(e) => setNewQuestion({ ...newQuestion, title: e.target.value })}
-                placeholder="e.g., Market Entry Strategy for Electric Vehicles"
-                className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                value={form.title}
+                onChange={(e) => setForm({ ...form, title: e.target.value })}
+                placeholder="e.g. Market entry strategy for electric vehicles"
+                className={inputClass}
                 required
               />
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Question Description *
+              <label htmlFor="case-description" className="mb-1.5 block text-sm font-medium text-gray-700">
+                Case description <span className="text-red-500">*</span>
               </label>
               <textarea
-                value={newQuestion.description}
-                onChange={(e) => setNewQuestion({ ...newQuestion, description: e.target.value })}
-                placeholder="Provide the full case study description, including context, data, and specific questions to address..."
-                className="w-full h-48 p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none"
+                id="case-description"
+                value={form.description}
+                onChange={(e) => setForm({ ...form, description: e.target.value })}
+                placeholder="The full case: context, data, and the specific questions to address…"
+                className={`${inputClass} h-48 resize-y leading-relaxed`}
                 required
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid gap-4 sm:grid-cols-3">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
+                <label htmlFor="case-type" className="mb-1.5 block text-sm font-medium text-gray-700">
                   Type
                 </label>
                 <select
-                  value={newQuestion.type}
-                  onChange={(e) => setNewQuestion({ ...newQuestion, type: e.target.value as 'consulting' | 'product' })}
-                  className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  id="case-type"
+                  value={form.type}
+                  onChange={(e) => setForm({ ...form, type: e.target.value as CaseType })}
+                  className={inputClass}
                 >
                   <option value="consulting">Consulting</option>
                   <option value="product">Product</option>
                 </select>
               </div>
-
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
+                <label htmlFor="case-difficulty" className="mb-1.5 block text-sm font-medium text-gray-700">
                   Difficulty
                 </label>
                 <select
-                  value={newQuestion.difficulty}
-                  onChange={(e) => setNewQuestion({ ...newQuestion, difficulty: e.target.value as 'easy' | 'medium' | 'hard' })}
-                  className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  id="case-difficulty"
+                  value={form.difficulty}
+                  onChange={(e) => setForm({ ...form, difficulty: e.target.value as Difficulty })}
+                  className={inputClass}
                 >
                   <option value="easy">Easy</option>
                   <option value="medium">Medium</option>
                   <option value="hard">Hard</option>
                 </select>
               </div>
-            </div>
-
-            <div>
-              <label className="flex items-center space-x-2 cursor-pointer">
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-gray-200 px-3 py-2.5 sm:mt-6">
                 <input
                   type="checkbox"
-                  checked={newQuestion.isActive}
-                  onChange={(e) => setNewQuestion({ ...newQuestion, isActive: e.target.checked })}
-                  className="w-4 h-4 text-blue-600 rounded focus:ring-2 focus:ring-blue-500"
+                  checked={form.isActive}
+                  onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+                  className="mt-0.5 h-4 w-4 rounded text-blue-600 focus:ring-2 focus:ring-blue-500"
                 />
-                <span className="text-sm font-medium text-gray-700">
-                  Set as today's active question
+                <span className="text-sm">
+                  <span className="font-medium text-gray-800">Make this today's case</span>
+                  <span className="block text-xs text-gray-500">Replaces the current one</span>
                 </span>
               </label>
-              <p className="text-xs text-gray-500 mt-1">
-                Only one question can be active at a time. This will deactivate other active questions.
-              </p>
             </div>
 
-            <button
-              type="submit"
-              disabled={saving}
-              className="w-full flex items-center justify-center space-x-2 bg-blue-500 hover:bg-blue-600 disabled:bg-gray-400 text-white font-medium py-3 px-4 rounded-lg transition duration-200"
-            >
-              {saving ? (
-                <>
-                  <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                  <span>Adding Question...</span>
-                </>
-              ) : (
-                <>
-                  <Save className="w-4 h-4" />
-                  <span>Add Question</span>
-                </>
-              )}
-            </button>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 font-medium text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+              >
+                {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                {saving ? 'Adding case…' : 'Add case'}
+              </button>
+            </div>
           </form>
-        </div>
+        </section>
 
-        {/* Existing Questions */}
-        <div className="bg-white rounded-lg shadow-sm p-6">
-          <div className="flex items-center space-x-2 mb-6">
-            <BookOpen className="w-6 h-6 text-green-600" />
-            <h2 className="text-xl font-semibold">All Questions ({questions.length})</h2>
+        {/* 2. All cases */}
+        <section className={card}>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 p-5">
+            <div>
+              <h2 className="text-lg font-semibold text-gray-900">All cases {!loading && `(${questions.length})`}</h2>
+              <p className="text-sm text-gray-600">
+                {today ? (
+                  <>
+                    Today's case: <span className="font-medium text-gray-900">{today.title}</span>
+                  </>
+                ) : (
+                  <span className="text-amber-700">No case is set for today. Students see an empty home page.</span>
+                )}
+              </p>
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search cases"
+                aria-label="Search cases"
+                className="w-full rounded-lg border border-gray-200 py-2 pl-9 pr-3 text-sm focus:border-transparent focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
           </div>
 
-          <div className="space-y-4 max-h-96 overflow-y-auto">
-            {questions.length === 0 ? (
-              <p className="text-gray-500 text-center py-8">No questions added yet</p>
-            ) : (
-              questions.map((question) => (
-                <div key={question.id} className="border border-gray-200 rounded-lg p-4">
-                  <div className="flex items-start justify-between mb-3">
-                    <h3 className="font-medium text-gray-900 line-clamp-2">
-                      {question.title}
-                    </h3>
-                    <button
-                      onClick={() => toggleQuestionActive(question.id, question.isActive)}
-                      className={`ml-2 p-1 rounded-full transition duration-200 ${
-                        question.isActive
-                          ? 'bg-green-100 text-green-600 hover:bg-green-200'
-                          : 'bg-gray-100 text-gray-400 hover:bg-gray-200'
-                      }`}
-                      title={question.isActive ? 'Deactivate question' : 'Activate question'}
-                    >
-                      {question.isActive ? <Eye size={16} /> : <EyeOff size={16} />}
-                    </button>
-                  </div>
-                  
-                  <p className="text-sm text-gray-600 line-clamp-3 mb-3">
-                    {question.description}
-                  </p>
-                  
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="flex space-x-2">
-                      <span className={`px-2 py-1 rounded-full text-xs font-medium ${getTypeColor(question.type)}`}>
-                        {question.type}
-                      </span>
-                      <span className={`px-2 py-1 rounded-full text-xs font-medium ${getDifficultyColor(question.difficulty)}`}>
-                        {question.difficulty}
-                      </span>
-                      {question.isActive && (
-                        <span className="px-2 py-1 rounded-full text-xs font-medium bg-orange-100 text-orange-800">
-                          Active
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center space-x-1 text-xs text-gray-500">
-                      <Calendar size={12} />
-                      <span>{formatDate(question.datePosted)}</span>
-                    </div>
-                  </div>
-
-                  {/* NEW: Vector Indexing Status
-                  <div className="flex items-center space-x-2 pt-2 border-t border-gray-100">
-                    {question.vectorIndexed ? (
-                      <span className="flex items-center space-x-1 text-xs text-green-600">
-                        <CheckCircle size={12} />
-                        <span>Indexed for Similar Cases</span>
-                      </span>
-                    ) : question.vectorIndexError ? (
-                      <button
-                        onClick={() => reindexQuestion(question.id)}
-                        className="flex items-center space-x-1 text-xs text-red-600 hover:text-red-700 hover:underline"
-                        title={question.vectorIndexError}
+          {loading ? (
+            <div className="space-y-2 p-5">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="h-16 animate-pulse rounded-lg bg-gray-100" />
+              ))}
+            </div>
+          ) : filtered.length === 0 ? (
+            <p className="p-10 text-center text-sm text-gray-500">
+              {questions.length === 0 ? 'No cases yet. Add the first one above.' : 'No cases match your search.'}
+            </p>
+          ) : (
+            <ul className="max-h-[36rem] divide-y divide-gray-100 overflow-y-auto">
+              {filtered.map((q) => (
+                <li key={q.id} className={`flex items-start gap-4 px-5 py-4 ${q.isActive ? 'bg-orange-50/40' : ''}`}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        href={`/case/${q.id}`}
+                        className="group inline-flex items-center gap-1 font-semibold text-gray-900 hover:text-blue-700"
                       >
-                        <AlertCircle size={12} />
-                        <span>Index Failed - Click to Retry</span>
-                      </button>
+                        {q.title}
+                        <ExternalLink className="h-3.5 w-3.5 text-gray-300 group-hover:text-blue-600" />
+                      </Link>
+                      {q.isActive && <TodayBadge />}
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-sm text-gray-600">{q.description}</p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-500">
+                      <CaseTags type={q.type} difficulty={q.difficulty} />
+                      <span>Posted {formatDate(q.datePosted)}</span>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => toggleQuestionActive(q.id, q.isActive)}
+                    disabled={togglingId !== null}
+                    className={`inline-flex flex-shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium ring-1 transition disabled:opacity-60 ${
+                      q.isActive
+                        ? 'bg-orange-50 text-orange-700 ring-orange-200 hover:bg-orange-100'
+                        : 'bg-white text-gray-700 ring-gray-200 hover:bg-gray-50'
+                    }`}
+                    title={q.isActive ? "Stop showing this as today's case" : "Show this as today's case"}
+                  >
+                    {togglingId === q.id ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
-                      <span className="flex items-center space-x-1 text-xs text-yellow-600">
-                        <Loader size={12} className="animate-spin" />
-                        <span>Auto-indexing in progress...</span>
-                      </span>
+                      <CalendarCheck className="h-4 w-4" />
                     )}
-                  </div> */}
-                </div>
-              ))
-            )}
-          </div>
+                    {q.isActive ? 'Unset today' : 'Set as today'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {/* 3. Similar-cases index maintenance */}
+        <AdminVectorDB />
+      </div>
+
+      {/* Status toast, visible wherever you are on the page. */}
+      {message && (
+        <div
+          role="status"
+          className={`fixed bottom-6 right-6 z-50 flex max-w-sm items-start gap-2 rounded-xl border p-4 text-sm shadow-lg ${
+            message.type === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-red-200 bg-red-50 text-red-900'
+          }`}
+        >
+          {message.type === 'success' ? (
+            <CheckCircle className="h-5 w-5 flex-shrink-0 text-emerald-600" />
+          ) : (
+            <AlertCircle className="h-5 w-5 flex-shrink-0 text-red-600" />
+          )}
+          <span className="flex-1">{message.text}</span>
+          <button onClick={() => setMessage(null)} aria-label="Dismiss" className="text-gray-500 hover:text-gray-800">
+            <X className="h-4 w-4" />
+          </button>
         </div>
-      </div>
-      </div>
+      )}
     </div>
   );
 }

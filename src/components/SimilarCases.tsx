@@ -6,6 +6,7 @@ import { db } from '../lib/firebase';
 import { collection, query, where, getDocs } from 'firebase/firestore';
 import { vectorDBService, SimilarCase } from '../lib/vectordb';
 import Link from 'next/link';
+import { CaseTags } from './ui';
 import { 
   Sparkles, 
   ArrowRight, 
@@ -91,14 +92,11 @@ export default function SimilarCases({
       const now = Date.now();
 
       if (cached && (now - cached.timestamp) < CACHE_DURATION) {
-        console.log('✅ Using cached similar cases for:', questionId);
         setSimilarCases(cached.data);
         setLoading(false);
         return;
       }
 
-      console.log('🔍 Fetching fresh similar cases for:', questionId);
-      
       const similar = await vectorDBService.findSimilarCases(
         questionId,
         questionTitle,
@@ -132,7 +130,6 @@ export default function SimilarCases({
         if (cached) {
           const { data, timestamp } = JSON.parse(cached);
           if ((Date.now() - timestamp) < CACHE_DURATION) {
-            console.log('✅ Using localStorage cache as fallback');
             setSimilarCases(data);
             return;
           }
@@ -146,25 +143,6 @@ export default function SimilarCases({
       setLoading(false);
     }
   };
-
-  const getDifficultyColor = (difficulty: string) => {
-    switch (difficulty) {
-      case 'easy': return 'bg-blue-100 text-blue-800';
-      case 'medium': return 'bg-yellow-100 text-yellow-800';
-      case 'hard': return 'bg-red-100 text-red-800';
-      default: return 'bg-gray-100 text-gray-800';
-    }
-  };
-
-  const getTypeColor = (type: string) => {
-    switch (type) {
-      case 'consulting': return 'bg-green-100 text-green-800';
-      case 'product': return 'bg-purple-100 text-purple-800';
-      default: return 'bg-gray-100 text-gray-800';
-    }
-  };
-
-  const capitalize = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 
   if (!requested) {
     return (
@@ -186,42 +164,41 @@ export default function SimilarCases({
     );
   }
 
+  const shell = (children: React.ReactNode) => (
+    <div className="rounded-2xl border border-purple-100 bg-gradient-to-br from-purple-50 to-blue-50 p-5 shadow-sm">
+      <div className="mb-3 flex items-center gap-2">
+        <Sparkles className="h-5 w-5 text-purple-600" />
+        <h3 className="text-lg font-semibold text-gray-900">Similar cases</h3>
+      </div>
+      {children}
+    </div>
+  );
+
   if (loading) {
-    return (
-      <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-        <div className="flex items-center space-x-2 mb-4">
-          <Sparkles className="w-5 h-5 text-purple-600 animate-pulse" />
-          <h3 className="text-lg font-semibold text-gray-900">Finding Similar Cases...</h3>
-        </div>
-        <div className="flex items-center justify-center py-8">
-          <Loader className="w-8 h-8 text-purple-500 animate-spin" />
-        </div>
+    return shell(
+      <div className="flex items-center gap-2 py-4 text-sm text-purple-900">
+        <Loader className="h-5 w-5 animate-spin text-purple-500" /> Finding related cases…
       </div>
     );
   }
 
   if (error) {
-    return (
-      <div className="bg-white rounded-lg shadow-sm border border-red-200 p-6">
-        <div className="flex items-center space-x-2 text-red-600">
-          <AlertCircle className="w-5 h-5" />
-          <p className="text-sm">{error}</p>
+    return shell(
+      <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-white p-3 text-sm text-red-700">
+        <AlertCircle className="h-5 w-5 flex-shrink-0" />
+        <div>
+          <p>{error}</p>
+          <button onClick={fetchSimilarCases} className="mt-1 font-medium text-red-800 underline">
+            Try again
+          </button>
         </div>
       </div>
     );
   }
 
   if (similarCases.length === 0) {
-    return (
-      <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-        <div className="flex items-center space-x-2 mb-4">
-          <Sparkles className="w-5 h-5 text-purple-600" />
-          <h3 className="text-lg font-semibold text-gray-900">Similar Cases</h3>
-        </div>
-        <p className="text-gray-600 text-sm">
-          No similar cases found yet. This feature learns as more cases are added!
-        </p>
-      </div>
+    return shell(
+      <p className="text-sm text-gray-600">No similar cases found yet. Recommendations improve as more cases are added.</p>
     );
   }
 
@@ -254,12 +231,7 @@ export default function SimilarCases({
               </div>
 
               <div className="mb-2 flex flex-wrap items-center gap-2">
-                <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${getTypeColor(similarCase.type)}`}>
-                  {capitalize(similarCase.type)}
-                </span>
-                <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${getDifficultyColor(similarCase.difficulty)}`}>
-                  {capitalize(similarCase.difficulty)}
-                </span>
+                <CaseTags type={similarCase.type} difficulty={similarCase.difficulty} />
                 {isSolved ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
                     <CheckCircle className="h-3 w-3" /> Solved

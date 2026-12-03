@@ -66,29 +66,9 @@ const writeDraft = (questionId: string, text: string) => {
   }
 };
 
-export const formatDate = (date: any) => {
-  if (!date) return '';
-  try {
-    return new Date(date?.toDate ? date.toDate() : date).toLocaleDateString(undefined, {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    });
-  } catch {
-    return '';
-  }
-};
-
-export const difficultyStyle: Record<string, string> = {
-  easy: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
-  medium: 'bg-amber-50 text-amber-700 ring-amber-200',
-  hard: 'bg-rose-50 text-rose-700 ring-rose-200',
-};
-export const typeStyle: Record<string, string> = {
-  consulting: 'bg-blue-50 text-blue-700 ring-blue-200',
-  product: 'bg-purple-50 text-purple-700 ring-purple-200',
-};
-export const capitalize = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
+import { capitalize, difficultyStyle, formatDate, typeStyle } from './ui';
+// Re-exported for older imports; new code should import from './ui'.
+export { capitalize, difficultyStyle, formatDate, typeStyle };
 
 interface CaseWorkspaceProps {
   question: Question;

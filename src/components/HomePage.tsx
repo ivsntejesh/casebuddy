@@ -31,8 +31,12 @@ export default function HomePage() {
         feedbackService.getUserDailyStats(user.uid, user.email),
       ]);
       setStats({
-        solved: mine.size,
-        upvotes: mine.docs.reduce((sum, d) => sum + (d.data().upvotes || 0), 0),
+        // Same definitions as the profile page: distinct cases, and upvotes from other students only.
+        solved: new Set(mine.docs.map((d) => d.data().questionId)).size,
+        upvotes: mine.docs.reduce(
+          (sum, d) => sum + ((d.data().upvotedBy as string[] | undefined) ?? []).filter((id) => id !== user.uid).length,
+          0
+        ),
         reviewsLeft: daily.remainingToday,
         totalCases: casesCount.data().count,
       });
@@ -96,7 +100,7 @@ export default function HomePage() {
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
         {[
           { label: 'Cases you solved', value: stats.solved, icon: CheckCircle2, tint: 'text-emerald-600 bg-emerald-50' },
-          { label: 'Upvotes received', value: stats.upvotes, icon: Award, tint: 'text-amber-600 bg-amber-50' },
+          { label: 'Peer upvotes', value: stats.upvotes, icon: Award, tint: 'text-amber-600 bg-amber-50' },
           {
             label: 'AI reviews left today',
             value: stats.reviewsLeft === null ? '–' : stats.reviewsLeft >= 999 ? '∞' : stats.reviewsLeft,
