@@ -1,6 +1,6 @@
 # CaseBuddy
 
-**Daily case-interview practice for MBA students, with an AI reviewer that tells you what you missed.**
+**Daily case-interview practice for people practicing for product or consulting interviews, with an AI reviewer that tells you what you missed.**
 
 One new product or consulting case every day. Write your answer, get instant structured feedback, then compare it with an ideal answer and with how your peers solved it.
 
@@ -19,7 +19,7 @@ https://github.com/user-attachments/assets/3751ca5d-e840-442d-8bc9-9a1070741f6a
 
 ## The problem
 
-Case interviews decide PM and consulting offers, and the only way to get good at them is repetition with feedback. Students run into three problems:
+Case interviews decide PM and consulting offers, and the only way to get good at them is repetition with feedback. People run into three problems:
 
 | Pain point | What it looks like in practice |
 |---|---|
