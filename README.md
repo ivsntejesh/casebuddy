@@ -9,12 +9,12 @@ solutions, upvote each other, get AI feedback on their answer, and get "similar 
 
 ## Demo
 
-https://github.com/user-attachments/assets/07fcf7e2-4ab7-4b69-8a05-aa884e3228f4
+https://github.com/user-attachments/assets/edfdb04d-8640-4878-aecf-53cd2b44653b
 
 <details>
 <summary><b>Phone version (vertical)</b></summary>
 
-https://github.com/user-attachments/assets/350894e9-31a4-4472-8f10-d59a8d145753
+https://github.com/user-attachments/assets/3751ca5d-e840-442d-8bc9-9a1070741f6a
 
 </details>
 
