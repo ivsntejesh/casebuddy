@@ -164,15 +164,15 @@ export default function LandingPage({ todaysCase }: { todaysCase: PublicCase | n
             </div>
 
             {/* 3. Ideal answer */}
-            <div className="relative overflow-hidden rounded-2xl border border-emerald-100 bg-white p-6 shadow-sm">
+            <div className="flex flex-col rounded-2xl border border-emerald-100 bg-white p-6 shadow-sm">
               <p className="flex items-center gap-2 text-sm font-bold text-emerald-600">
                 <Trophy className="h-4 w-4" /> 3 · The ideal answer
               </p>
-              <div className="mt-3 max-h-[34rem] overflow-hidden text-sm">
+              <div className="relative mt-3 max-h-[30rem] overflow-hidden text-sm">
                 <Markdown text={SAMPLE.idealExcerpt} />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-white to-transparent" />
               </div>
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-white via-white/90 to-transparent" />
-              <p className="absolute inset-x-0 bottom-5 text-center text-sm font-medium text-emerald-700">
+              <p className="mt-3 text-center text-sm font-medium text-emerald-700">
                 …continues with pain points, solutions, metrics, risks and a recommendation
               </p>
             </div>
