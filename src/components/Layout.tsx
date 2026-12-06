@@ -1,80 +1,27 @@
-import { ReactNode, useState } from 'react';
+import { ReactNode } from 'react';
 import { useAuth } from '../hooks/useAuth';
-import { signInWithPopup, signOut } from 'firebase/auth';
-import { auth, db, googleProvider } from '../lib/firebase';
+import { signOut } from 'firebase/auth';
+import { auth } from '../lib/firebase';
+import { useGoogleSignIn } from '../hooks/useGoogleSignIn';
+import PublicShell from './PublicShell';
 import { LogOut, Home, BookOpen, BarChart3, Shield } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import SignInScreen, { CaseBuddyLogo } from './SignInScreen';
 import { isUserAdmin } from '../lib/adminConfig';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 
 interface LayoutProps {
   children: ReactNode;
 }
 
+/** Pages signed-out visitors can see: the landing page and public case pages. */
+const PUBLIC_PATHS = ['/', '/case/[id]'];
+
 export default function Layout({ children }: LayoutProps) {
   const { user, loading } = useAuth();
   const router = useRouter();
-  const [signInError, setSignInError] = useState<string>('');
-  const [isSigningIn, setIsSigningIn] = useState(false);
-
-  const signInWithGoogle = async () => {
-    setIsSigningIn(true);
-    setSignInError('');
-    
-    try {
-      const result = await signInWithPopup(auth, googleProvider);
-
-      // Keep the user document fresh. createdAt is written only the first time, so returning
-      // users aren't counted as new sign-ups in the admin dashboard.
-      const userRef = doc(db, 'users', result.user.uid);
-      const existing = await getDoc(userRef);
-      await setDoc(
-        userRef,
-        {
-          uid: result.user.uid,
-          email: result.user.email,
-          displayName: result.user.displayName,
-          photoURL: result.user.photoURL,
-          lastLogin: serverTimestamp(),
-          ...(existing.exists() ? {} : { createdAt: serverTimestamp() }),
-        },
-        { merge: true }
-      );
-    } catch (error: any) {
-      console.error('Sign-in error:', error);
-
-      let errorMessage = 'Sign-in failed. ';
-      
-      switch (error.code) {
-        case 'auth/popup-blocked':
-          errorMessage += 'Please allow popups for this site and try again.';
-          break;
-        case 'auth/popup-closed-by-user':
-          errorMessage += 'Sign-in was cancelled.';
-          break;
-        case 'auth/unauthorized-domain':
-          errorMessage += 'This domain is not authorized. Please contact support.';
-          break;
-        case 'auth/operation-not-allowed':
-          errorMessage += 'Google sign-in is not enabled. Please contact support.';
-          break;
-        case 'auth/invalid-api-key':
-          errorMessage += 'Invalid API configuration. Please contact support.';
-          break;
-        case 'auth/network-request-failed':
-          errorMessage += 'Network error. Please check your connection and try again.';
-          break;
-        default:
-          errorMessage += `Please try again. (Error: ${error.code})`;
-      }
-      
-      setSignInError(errorMessage);
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
+  const { signIn, isSigningIn, error: signInError } = useGoogleSignIn();
+  const signInWithGoogle = () => void signIn();
 
   const handleSignOut = async () => {
     try {
@@ -96,6 +43,13 @@ export default function Layout({ children }: LayoutProps) {
   }
 
   if (!user) {
+    if (PUBLIC_PATHS.includes(router.pathname)) {
+      return (
+        <PublicShell onSignIn={signInWithGoogle} isSigningIn={isSigningIn} error={signInError}>
+          {children}
+        </PublicShell>
+      );
+    }
     return <SignInScreen onSignIn={signInWithGoogle} isSigningIn={isSigningIn} error={signInError} />;
   }
 

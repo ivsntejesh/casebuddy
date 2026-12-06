@@ -2,8 +2,12 @@
 // walks through numbered steps as tabs: 1 Your solution, 2 AI review, 3 Ideal answer, 4 Community.
 // Steps 2-4 unlock once you submit; admins always see 3-4. Similar cases follow below.
 // Used by the home page (today's case) and /case/[id] (any case).
+// Signed-out visitors (landing page, public case pages) can read the case and write a draft; pressing
+// Submit signs them in with Google and then submits that draft automatically.
 import { useState, useEffect, KeyboardEvent } from 'react';
+import type { User } from 'firebase/auth';
 import { useAuth } from '../hooks/useAuth';
+import { useGoogleSignIn } from '../hooks/useGoogleSignIn';
 import { db } from '../lib/firebase';
 import { isUserAdmin } from '../lib/adminConfig';
 import { authedFetch } from '../lib/apiClient';
@@ -66,6 +70,26 @@ const writeDraft = (questionId: string, text: string) => {
   }
 };
 
+// Set when a signed-out visitor presses Submit; the workspace submits their draft once they are signed in.
+const PENDING_KEY = 'casebuddy_pending_submit';
+const setPendingSubmit = (questionId: string | null) => {
+  try {
+    if (questionId) sessionStorage.setItem(PENDING_KEY, questionId);
+    else sessionStorage.removeItem(PENDING_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+};
+const takePendingSubmit = (questionId: string) => {
+  try {
+    if (sessionStorage.getItem(PENDING_KEY) !== questionId) return false;
+    sessionStorage.removeItem(PENDING_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 import { capitalize, difficultyStyle, formatDate, typeStyle } from './ui';
 // Re-exported for older imports; new code should import from './ui'.
 export { capitalize, difficultyStyle, formatDate, typeStyle };
@@ -76,12 +100,18 @@ interface CaseWorkspaceProps {
   badge?: string;
   /** Called once the user's answer is known (solved or not), and again on submit. */
   onSolvedChange?: (solved: boolean, justSubmitted: boolean) => void;
+  /** For signed-out visitors, from the server: what the locked tabs would contain. */
+  publicInfo?: { hasIdeal: boolean; communityCount: number };
 }
 
 // Render with key={question.id} so all state resets when switching cases.
-export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseWorkspaceProps) {
+export default function CaseWorkspace({ question, badge, onSolvedChange, publicInfo }: CaseWorkspaceProps) {
   const { user } = useAuth();
   const isAdmin = isUserAdmin(user?.email);
+  const guest = !user;
+  const { signIn, isSigningIn, error: signInError } = useGoogleSignIn();
+  /** Shown after sign-in when the visitor had already solved this case, so the draft wasn't submitted. */
+  const [pendingNotice, setPendingNotice] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [userAnswer, setUserAnswer] = useState<Answer | null>(null);
@@ -103,8 +133,14 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
   // ---------- data loading ----------
 
   useEffect(() => {
-    if (!user) return;
-    setDraft(readDraft(question.id));
+    const savedDraft = readDraft(question.id);
+    setDraft(savedDraft);
+    if (!user) {
+      // Visitors only see the case and their draft; answers need an account.
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     (async () => {
       try {
         const answersSnapshot = await getDocs(
@@ -116,6 +152,17 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
         setAiAnswer(answers.find((a) => a.userId === AI_USER_ID) || null);
         setCommunityAnswers(answers.filter((a) => a.userId !== AI_USER_ID && a.userId !== user.uid));
         onSolvedChange?.(!!mine, false);
+
+        // They pressed Submit before signing in: submit that draft now, unless they had already solved it.
+        if (takePendingSubmit(question.id) && savedDraft.trim()) {
+          if (mine) {
+            setPendingNotice(
+              "You'd already solved this case, so your new answer wasn't submitted. It's still saved on this device."
+            );
+          } else {
+            await submitText(savedDraft, user);
+          }
+        }
       } catch (error) {
         console.error('Error fetching answers:', error);
       } finally {
@@ -134,7 +181,19 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
   };
 
   const submitAnswer = async () => {
-    if (!draft.trim() || !user || submitting) return;
+    if (!draft.trim() || submitting) return;
+    if (!user) {
+      // Remember to submit after sign-in; the draft is already saved on this device.
+      writeDraft(question.id, draft);
+      setPendingSubmit(question.id);
+      const signedIn = await signIn();
+      if (!signedIn) setPendingSubmit(null);
+      return;
+    }
+    await submitText(draft, user);
+  };
+
+  const submitText = async (text: string, user: User) => {
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -142,7 +201,7 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
         questionId: question.id,
         userId: user.uid,
         userDisplayName: user.displayName || 'Anonymous',
-        content: draft,
+        content: text,
         upvotes: 0,
         upvotedBy: [],
         createdAt: serverTimestamp(),
@@ -152,7 +211,7 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
         questionId: question.id,
         userId: user.uid,
         userDisplayName: user.displayName || 'Anonymous',
-        content: draft,
+        content: text,
         upvotes: 0,
         upvotedBy: [],
         createdAt: new Date(),
@@ -260,31 +319,42 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
   const adminPreview = isAdmin && !solved;
   const adminPreviewNote = adminPreview && (
     <p className="mb-4 flex items-center gap-2 rounded-lg bg-gray-100 px-3 py-2 text-xs text-gray-600">
-      <Info className="h-3.5 w-3.5 flex-shrink-0" /> Admin view: students see this only after submitting their solution.
+      <Info className="h-3.5 w-3.5 flex-shrink-0" /> Admin view: others see this only after submitting their solution.
     </p>
   );
-  const showExpertTab = !!aiAnswer || isAdmin;
+  const showExpertTab = guest ? !!publicInfo?.hasIdeal : !!aiAnswer || isAdmin;
+  const communityCount = guest ? publicInfo?.communityCount ?? 0 : communityAnswers.length;
 
   // `short` labels are used on phones so all four steps fit without scrolling.
   const tabs: { id: Tab; label: string; short: string; locked: boolean; done: boolean; count?: number; hidden?: boolean }[] = [
     { id: 'solution', label: 'Your solution', short: 'Solution', locked: false, done: solved },
     { id: 'review', label: 'AI review', short: 'Review', locked: !solved, done: hasReview },
     { id: 'expert', label: 'Ideal answer', short: 'Ideal', locked: !unlocked, done: false, hidden: !showExpertTab },
-    { id: 'community', label: 'Community', short: 'Community', locked: !unlocked, done: false, count: communityAnswers.length },
+    { id: 'community', label: 'Community', short: 'Community', locked: !unlocked, done: false, count: communityCount },
   ];
   const visibleTabs = tabs.filter((t) => !t.hidden);
 
   const lockedPanel = (title: string, text: string) => (
-    <div className="rounded-xl border-2 border-dashed border-gray-200 p-8 text-center">
-      <Lock className="mx-auto mb-3 h-8 w-8 text-gray-300" />
-      <h3 className="mb-1 font-semibold text-gray-900">{title}</h3>
-      <p className="mx-auto mb-4 max-w-sm text-sm text-gray-600">{text}</p>
-      <button
-        onClick={() => setTab('solution')}
-        className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-      >
-        <PenLine className="h-4 w-4" /> Write your solution
-      </button>
+    <div className="relative overflow-hidden rounded-xl border-2 border-dashed border-gray-200">
+      {/* Visitors see a blurred shape of what's inside. Placeholder bars only: real answers are never sent to them. */}
+      {guest && (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 space-y-3 p-6 blur-[3px]">
+          {[92, 78, 85, 60, 88, 70, 82, 55].map((w, i) => (
+            <div key={i} className={`h-3 rounded-full ${i % 4 === 0 ? 'bg-blue-100' : 'bg-gray-100'}`} style={{ width: `${w}%` }} />
+          ))}
+        </div>
+      )}
+      <div className={`relative p-8 text-center ${guest ? 'bg-white/70' : ''}`}>
+        <Lock className="mx-auto mb-3 h-8 w-8 text-gray-300" />
+        <h3 className="mb-1 font-semibold text-gray-900">{title}</h3>
+        <p className="mx-auto mb-4 max-w-sm text-sm text-gray-600">{text}</p>
+        <button
+          onClick={() => setTab('solution')}
+          className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+        >
+          <PenLine className="h-4 w-4" /> Write your solution
+        </button>
+      </div>
     </div>
   );
 
@@ -409,7 +479,7 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
                       Write your solution
                     </label>
                     <p className="mb-3 text-sm text-gray-600">
-                      Submit it to unlock your AI review, the ideal answer and {communityAnswers.length > 0 ? `${communityAnswers.length} community solution${communityAnswers.length === 1 ? '' : 's'}` : 'community solutions'}.
+                      Submit it to unlock your AI review, the ideal answer and {communityCount > 0 ? `${communityCount} community solution${communityCount === 1 ? '' : 's'}` : 'community solutions'}.
                     </p>
                     <textarea
                       id="solution"
@@ -429,6 +499,18 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
                       </span>
                     </div>
 
+                    {pendingNotice && (
+                      <p className="mt-3 flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                        <Info className="h-4 w-4 flex-shrink-0" /> {pendingNotice}
+                      </p>
+                    )}
+
+                    {guest && signInError && (
+                      <p className="mt-3 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+                        <AlertTriangle className="h-4 w-4 flex-shrink-0" /> {signInError} Your answer is still saved on this device.
+                      </p>
+                    )}
+
                     {submitError && (
                       <p className="mt-3 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
                         <AlertTriangle className="h-4 w-4" /> {submitError}
@@ -437,16 +519,25 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
 
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                       <p className="flex items-center gap-1.5 text-sm text-gray-500">
-                        <Info className="h-4 w-4" /> Can't be edited after submitting.
+                        <Info className="h-4 w-4 flex-shrink-0" />
+                        {guest
+                          ? 'Free. Sign in with Google to submit; your answer is kept.'
+                          : "Can't be edited after submitting."}
                       </p>
                       <button
                         onClick={submitAnswer}
-                        disabled={!draft.trim() || submitting}
+                        disabled={!draft.trim() || submitting || isSigningIn}
                         title="Ctrl + Enter"
                         className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-6 py-2.5 font-medium text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
                       >
-                        {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Target className="h-4 w-4" />}
-                        {submitting ? 'Submitting…' : 'Submit solution'}
+                        {submitting || isSigningIn ? <Loader2 className="h-4 w-4 animate-spin" /> : <Target className="h-4 w-4" />}
+                        {submitting
+                          ? 'Submitting…'
+                          : isSigningIn
+                            ? 'Signing in…'
+                            : guest
+                              ? 'Sign in & submit'
+                              : 'Submit solution'}
                       </button>
                     </div>
                   </>
@@ -479,7 +570,7 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
                     <AIFeedbackPanel answerId={userAnswer.id} userAnswer={userAnswer.content} onFeedbackChange={setHasReview} />
                     {hasReview && (
                       <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-blue-50 p-4">
-                        <p className="text-sm text-blue-900">Next: compare with the ideal answer and other students.</p>
+                        <p className="text-sm text-blue-900">Next: compare with the ideal answer and how others solved it.</p>
                         <button
                           onClick={() => setTab(showExpertTab ? 'expert' : 'community')}
                           className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-medium text-blue-700 shadow-sm ring-1 ring-blue-200 hover:bg-blue-100"
@@ -583,10 +674,10 @@ export default function CaseWorkspace({ question, badge, onSolvedChange }: CaseW
               <div role="tabpanel" hidden={tab !== 'community'} className="p-6">
                 {!unlocked ? (
                   lockedPanel(
-                    communityAnswers.length > 0
-                      ? `${communityAnswers.length} student${communityAnswers.length === 1 ? ' has' : 's have'} solved this`
+                    communityCount > 0
+                      ? `${communityCount} ${communityCount === 1 ? 'person has' : 'people have'} solved this`
                       : 'No community solutions yet',
-                    communityAnswers.length > 0
+                    communityCount > 0
                       ? 'Submit your solution to see how others approached it, and upvote the best ones.'
                       : 'Be the first to solve this case!'
                   )
