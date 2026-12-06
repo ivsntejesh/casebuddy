@@ -17,6 +17,7 @@ import {
   PublicCase,
   SITE_URL,
   caseOgImage,
+  getAllCaseIds,
   getPublicCase,
 } from '../../lib/server/publicCases';
 import { publicCaseToQuestion } from '../../components/LandingPage';
@@ -148,9 +149,19 @@ function SignedInCase({ id }: { id: string | null }) {
   );
 }
 
-// Each case page is pre-rendered the first time it's opened, then served from Vercel's cache and
-// refreshed in the background at most once a minute. In-app clicks load that cached copy instantly.
-export const getStaticPaths: GetStaticPaths = async () => ({ paths: [], fallback: 'blocking' });
+// Every case page is built during deploy, then served from Vercel's cache and refreshed in the
+// background at most once a minute, so clicks load a ready copy. Cases added after a deploy are
+// built on their first visit ('blocking').
+export const getStaticPaths: GetStaticPaths = async () => {
+  let ids: string[] = [];
+  try {
+    ids = await getAllCaseIds();
+  } catch (error) {
+    // Pages are then built on first visit instead; the deploy shouldn't fail over this.
+    console.error("Couldn't list cases to pre-build:", error);
+  }
+  return { paths: ids.map((id) => ({ params: { id } })), fallback: 'blocking' };
+};
 
 export const getStaticProps: GetStaticProps<CasePageProps> = async ({ params }) => {
   const id = String(params?.id ?? '');

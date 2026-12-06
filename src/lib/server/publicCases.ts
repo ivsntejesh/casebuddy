@@ -52,6 +52,12 @@ export async function getPublicCase(id: string): Promise<PublicCase | null> {
   return snap.exists ? toPublicCase(snap.id, snap.data()!) : null;
 }
 
+/** Every case id, so all case pages are built during deploy instead of on first visit. */
+export async function getAllCaseIds(): Promise<string[]> {
+  const snap = await adminDb().collection('questions').select().get();
+  return snap.docs.map((d) => d.id);
+}
+
 export async function getTodaysPublicCase(): Promise<PublicCase | null> {
   const snap = await adminDb().collection('questions').where('isActive', '==', true).limit(1).get();
   return snap.empty ? null : toPublicCase(snap.docs[0].id, snap.docs[0].data());
