@@ -65,6 +65,15 @@ export function siteOrigin(ctx: GetServerSidePropsContext): string {
   return `${String(proto).split(',')[0]}://${String(host).split(',')[0]}`;
 }
 
+/**
+ * True for in-app clicks (Next fetches /_next/data/... JSON), false for a full page load.
+ * In-app clicks skip the database reads so pages switch instantly: signed-in users load the case
+ * in the browser anyway, and link previews only matter on full loads.
+ */
+export function isClientNavigation(ctx: GetServerSidePropsContext): boolean {
+  return ctx.req.headers['x-nextjs-data'] === '1' || (ctx.req.url ?? '').startsWith('/_next/data/');
+}
+
 /** Same content for every visitor, so the CDN can cache it briefly. */
 export function cachePublicPage(ctx: GetServerSidePropsContext) {
   ctx.res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');

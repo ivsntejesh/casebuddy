@@ -17,27 +17,40 @@ import {
   cachePublicPage,
   caseOgImage,
   getPublicCase,
+  isClientNavigation,
   siteOrigin,
 } from '../../lib/server/publicCases';
+import { usePublicCase } from '../../hooks/usePublicCase';
 import { publicCaseToQuestion } from '../../components/LandingPage';
 
 interface CasePageProps {
   /** The case as signed-out visitors may see it; null if it doesn't exist. */
   publicCase: PublicCase | null;
+  /** In-app click: the server skipped loading the case, so visitors fetch it in the browser. */
+  deferred?: boolean;
   meta?: PageMeta;
 }
 
-export default function CasePage({ publicCase }: CasePageProps) {
+export default function CasePage({ publicCase, deferred = false }: CasePageProps) {
   const router = useRouter();
   const { user } = useAuth();
   const id = typeof router.query.id === 'string' ? router.query.id : null;
+  const visitor = usePublicCase(publicCase, deferred, `id=${encodeURIComponent(id ?? '')}`, !user && !!id);
 
   // Signed out: the public view of this case (question + answer box; the rest unlocks after sign-in).
-  if (!user) return <PublicCaseView publicCase={publicCase} />;
+  if (!user) return <PublicCaseView publicCase={visitor.publicCase} loading={visitor.loading} />;
   return <SignedInCase id={id} />;
 }
 
-function PublicCaseView({ publicCase }: { publicCase: PublicCase | null }) {
+function PublicCaseView({ publicCase, loading }: { publicCase: PublicCase | null; loading: boolean }) {
+  if (loading) {
+    return (
+      <div className="mx-auto max-w-6xl animate-pulse space-y-4">
+        <div className="h-8 w-2/3 rounded-lg bg-gray-200" />
+        <div className="h-96 rounded-2xl bg-gray-200" />
+      </div>
+    );
+  }
   if (!publicCase) {
     return (
       <div className="mx-auto max-w-6xl rounded-2xl border border-gray-100 bg-white p-10 text-center shadow-sm">
@@ -149,6 +162,8 @@ function SignedInCase({ id }: { id: string | null }) {
 }
 
 export const getServerSideProps: GetServerSideProps<CasePageProps> = async (ctx) => {
+  if (isClientNavigation(ctx)) return { props: { publicCase: null, deferred: true } };
+
   cachePublicPage(ctx);
   const id = String(ctx.params?.id ?? '');
   let publicCase: PublicCase | null = null;
