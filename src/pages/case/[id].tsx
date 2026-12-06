@@ -10,11 +10,64 @@ import { useAuth } from '../../hooks/useAuth';
 import CaseWorkspace from '../../components/CaseWorkspace';
 import { Question } from '../../types';
 import { ArrowLeft, BookOpen } from 'lucide-react';
+import type { GetServerSideProps } from 'next';
+import {
+  PageMeta,
+  PublicCase,
+  cachePublicPage,
+  caseOgImage,
+  getPublicCase,
+  siteOrigin,
+} from '../../lib/server/publicCases';
+import { publicCaseToQuestion } from '../../components/LandingPage';
 
-export default function CasePage() {
+interface CasePageProps {
+  /** The case as signed-out visitors may see it; null if it doesn't exist. */
+  publicCase: PublicCase | null;
+  meta?: PageMeta;
+}
+
+export default function CasePage({ publicCase }: CasePageProps) {
   const router = useRouter();
   const { user } = useAuth();
   const id = typeof router.query.id === 'string' ? router.query.id : null;
+
+  // Signed out: the public view of this case (question + answer box; the rest unlocks after sign-in).
+  if (!user) return <PublicCaseView publicCase={publicCase} />;
+  return <SignedInCase id={id} />;
+}
+
+function PublicCaseView({ publicCase }: { publicCase: PublicCase | null }) {
+  if (!publicCase) {
+    return (
+      <div className="mx-auto max-w-6xl rounded-2xl border border-gray-100 bg-white p-10 text-center shadow-sm">
+        <BookOpen className="mx-auto mb-4 h-14 w-14 text-gray-300" />
+        <h1 className="mb-2 text-xl font-semibold text-gray-900">Case not found</h1>
+        <p className="mb-5 text-gray-600">It may have been removed. Try today&apos;s case instead.</p>
+        <Link href="/" className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700">
+          Go to today&apos;s case
+        </Link>
+      </div>
+    );
+  }
+  return (
+    <div className="mx-auto max-w-6xl">
+      <p className="mb-6 text-sm text-gray-600">
+        Write your answer below. When you submit, you&apos;ll sign in with Google and get instant AI feedback.
+      </p>
+      <CaseWorkspace
+        key={publicCase.id}
+        question={publicCaseToQuestion(publicCase)}
+        badge={publicCase.isActive ? "Today's case" : undefined}
+        publicInfo={{ hasIdeal: publicCase.hasIdeal, communityCount: publicCase.communityCount }}
+      />
+    </div>
+  );
+}
+
+function SignedInCase({ id }: { id: string | null }) {
+  const router = useRouter();
+  const { user } = useAuth();
 
   const [question, setQuestion] = useState<Question | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'not-found' | 'error'>('loading');
@@ -94,3 +147,29 @@ export default function CasePage() {
     </div>
   );
 }
+
+export const getServerSideProps: GetServerSideProps<CasePageProps> = async (ctx) => {
+  cachePublicPage(ctx);
+  const id = String(ctx.params?.id ?? '');
+  let publicCase: PublicCase | null = null;
+  try {
+    publicCase = await getPublicCase(id);
+  } catch (error) {
+    // Signed-in users load the case on the client anyway, so don't fail the page.
+    console.error('Error loading public case:', error);
+  }
+  if (!publicCase) return { props: { publicCase: null } };
+
+  const origin = siteOrigin(ctx);
+  return {
+    props: {
+      publicCase,
+      meta: {
+        title: `${publicCase.title} · CaseBuddy`,
+        description: publicCase.description.length > 200 ? `${publicCase.description.slice(0, 197)}…` : publicCase.description,
+        url: `${origin}/case/${publicCase.id}`,
+        image: caseOgImage(origin, publicCase),
+      },
+    },
+  };
+};
