@@ -1,42 +1,33 @@
-import type { GetServerSideProps } from 'next';
+import type { GetStaticProps } from 'next';
 import HomePage from '../components/HomePage';
 import LandingPage from '../components/LandingPage';
 import { useAuth } from '../hooks/useAuth';
-import { usePublicCase } from '../hooks/usePublicCase';
 import {
+  PUBLIC_PAGE_REVALIDATE,
   PageMeta,
   PublicCase,
-  cachePublicPage,
+  SITE_URL,
   getTodaysPublicCase,
-  isClientNavigation,
-  siteOrigin,
 } from '../lib/server/publicCases';
 
 interface HomeProps {
   todaysCase: PublicCase | null;
-  /** In-app click: the server skipped loading today's case, so visitors fetch it in the browser. */
-  deferred?: boolean;
-  meta?: PageMeta;
+  meta: PageMeta;
 }
 
 // Signed in: the app's home page. Signed out: the landing page, with today's case to try.
-export default function Home({ todaysCase, deferred = false }: HomeProps) {
+export default function Home({ todaysCase }: HomeProps) {
   const { user } = useAuth();
-  const visitor = usePublicCase(todaysCase, deferred, 'today=1', !user);
-  if (user) return <HomePage />;
-  return <LandingPage todaysCase={visitor.publicCase} loadingCase={visitor.loading} />;
+  return user ? <HomePage /> : <LandingPage todaysCase={todaysCase} />;
 }
 
-export const getServerSideProps: GetServerSideProps<HomeProps> = async (ctx) => {
-  if (isClientNavigation(ctx)) return { props: { todaysCase: null, deferred: true } };
-
-  cachePublicPage(ctx);
-  const origin = siteOrigin(ctx);
+// Pre-rendered and refreshed every minute, so switching today's case shows up within about a minute.
+export const getStaticProps: GetStaticProps<HomeProps> = async () => {
   let todaysCase: PublicCase | null = null;
   try {
     todaysCase = await getTodaysPublicCase();
   } catch (error) {
-    // The landing page still works without today's case.
+    // The landing page still works without today's case; the next refresh tries again.
     console.error("Couldn't load today's case for the landing page:", error);
   }
   return {
@@ -46,9 +37,10 @@ export const getServerSideProps: GetServerSideProps<HomeProps> = async (ctx) => 
         title: 'CaseBuddy · One case question, every day',
         description:
           'Practise case interviews daily: solve a new case, get instant AI feedback, study the ideal answer and learn from how others solved it.',
-        url: `${origin}/`,
-        image: `${origin}/api/og`,
+        url: `${SITE_URL}/`,
+        image: `${SITE_URL}/api/og`,
       },
     },
+    revalidate: PUBLIC_PAGE_REVALIDATE,
   };
 };

@@ -37,7 +37,7 @@ function GoogleButton({ label = 'Continue with Google', className = '' }: { labe
   );
 }
 
-export default function LandingPage({ todaysCase, loadingCase = false }: { todaysCase: PublicCase | null; loadingCase?: boolean }) {
+export default function LandingPage({ todaysCase }: { todaysCase: PublicCase | null }) {
   return (
     <div>
       {/* ---------- Hero ---------- */}
@@ -82,9 +82,7 @@ export default function LandingPage({ todaysCase, loadingCase = false }: { today
               Start writing now. When you submit, you&apos;ll sign in with Google and get your AI review straight away.
             </p>
           </div>
-          {loadingCase ? (
-            <div className="h-96 animate-pulse rounded-2xl bg-gray-200" />
-          ) : todaysCase ? (
+          {todaysCase ? (
             <CaseWorkspace
               key={todaysCase.id}
               question={publicCaseToQuestion(todaysCase)}

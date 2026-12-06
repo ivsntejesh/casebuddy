@@ -10,47 +10,34 @@ import { useAuth } from '../../hooks/useAuth';
 import CaseWorkspace from '../../components/CaseWorkspace';
 import { Question } from '../../types';
 import { ArrowLeft, BookOpen } from 'lucide-react';
-import type { GetServerSideProps } from 'next';
+import type { GetStaticPaths, GetStaticProps } from 'next';
 import {
+  PUBLIC_PAGE_REVALIDATE,
   PageMeta,
   PublicCase,
-  cachePublicPage,
+  SITE_URL,
   caseOgImage,
   getPublicCase,
-  isClientNavigation,
-  siteOrigin,
 } from '../../lib/server/publicCases';
-import { usePublicCase } from '../../hooks/usePublicCase';
 import { publicCaseToQuestion } from '../../components/LandingPage';
 
 interface CasePageProps {
   /** The case as signed-out visitors may see it; null if it doesn't exist. */
   publicCase: PublicCase | null;
-  /** In-app click: the server skipped loading the case, so visitors fetch it in the browser. */
-  deferred?: boolean;
   meta?: PageMeta;
 }
 
-export default function CasePage({ publicCase, deferred = false }: CasePageProps) {
+export default function CasePage({ publicCase }: CasePageProps) {
   const router = useRouter();
   const { user } = useAuth();
   const id = typeof router.query.id === 'string' ? router.query.id : null;
-  const visitor = usePublicCase(publicCase, deferred, `id=${encodeURIComponent(id ?? '')}`, !user && !!id);
 
   // Signed out: the public view of this case (question + answer box; the rest unlocks after sign-in).
-  if (!user) return <PublicCaseView publicCase={visitor.publicCase} loading={visitor.loading} />;
+  if (!user) return <PublicCaseView publicCase={publicCase} />;
   return <SignedInCase id={id} />;
 }
 
-function PublicCaseView({ publicCase, loading }: { publicCase: PublicCase | null; loading: boolean }) {
-  if (loading) {
-    return (
-      <div className="mx-auto max-w-6xl animate-pulse space-y-4">
-        <div className="h-8 w-2/3 rounded-lg bg-gray-200" />
-        <div className="h-96 rounded-2xl bg-gray-200" />
-      </div>
-    );
-  }
+function PublicCaseView({ publicCase }: { publicCase: PublicCase | null }) {
   if (!publicCase) {
     return (
       <div className="mx-auto max-w-6xl rounded-2xl border border-gray-100 bg-white p-10 text-center shadow-sm">
@@ -161,30 +148,34 @@ function SignedInCase({ id }: { id: string | null }) {
   );
 }
 
-export const getServerSideProps: GetServerSideProps<CasePageProps> = async (ctx) => {
-  if (isClientNavigation(ctx)) return { props: { publicCase: null, deferred: true } };
+// Each case page is pre-rendered the first time it's opened, then served from Vercel's cache and
+// refreshed in the background at most once a minute. In-app clicks load that cached copy instantly.
+export const getStaticPaths: GetStaticPaths = async () => ({ paths: [], fallback: 'blocking' });
 
-  cachePublicPage(ctx);
-  const id = String(ctx.params?.id ?? '');
+export const getStaticProps: GetStaticProps<CasePageProps> = async ({ params }) => {
+  const id = String(params?.id ?? '');
   let publicCase: PublicCase | null = null;
-  try {
-    publicCase = await getPublicCase(id);
-  } catch (error) {
-    // Signed-in users load the case on the client anyway, so don't fail the page.
-    console.error('Error loading public case:', error);
+  // Firestore ids only; anything else is simply "not found".
+  if (/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+    try {
+      publicCase = await getPublicCase(id);
+    } catch (error) {
+      // Signed-in users load the case in the browser anyway, so don't fail the page.
+      console.error('Error loading public case:', error);
+    }
   }
-  if (!publicCase) return { props: { publicCase: null } };
+  if (!publicCase) return { props: { publicCase: null }, revalidate: PUBLIC_PAGE_REVALIDATE };
 
-  const origin = siteOrigin(ctx);
   return {
     props: {
       publicCase,
       meta: {
         title: `${publicCase.title} · CaseBuddy`,
         description: publicCase.description.length > 200 ? `${publicCase.description.slice(0, 197)}…` : publicCase.description,
-        url: `${origin}/case/${publicCase.id}`,
-        image: caseOgImage(origin, publicCase),
+        url: `${SITE_URL}/case/${publicCase.id}`,
+        image: caseOgImage(SITE_URL, publicCase),
       },
     },
+    revalidate: PUBLIC_PAGE_REVALIDATE,
   };
 };

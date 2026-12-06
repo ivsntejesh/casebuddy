@@ -1,6 +1,5 @@
 // Case data that is safe to show to signed-out visitors (landing page and public /case/[id] pages).
 // Only the question itself and two counts are returned: never answers, feedback or ideal solutions.
-import type { GetServerSidePropsContext } from 'next';
 import { adminDb } from './firebaseAdmin';
 
 const AI_USER_ID = 'ai-assistant';
@@ -58,26 +57,18 @@ export async function getTodaysPublicCase(): Promise<PublicCase | null> {
   return snap.empty ? null : toPublicCase(snap.docs[0].id, snap.docs[0].data());
 }
 
-/** https://host of the current request, for absolute link-preview URLs. */
-export function siteOrigin(ctx: GetServerSidePropsContext): string {
-  const host = ctx.req.headers['x-forwarded-host'] || ctx.req.headers.host || 'casebuddy-kappa.vercel.app';
-  const proto = ctx.req.headers['x-forwarded-proto'] || (String(host).startsWith('localhost') ? 'http' : 'https');
-  return `${String(proto).split(',')[0]}://${String(host).split(',')[0]}`;
-}
+/** Public site address for absolute link-preview URLs (pages are pre-rendered, so there's no request to read it from). */
+export const SITE_URL =
+  process.env.NEXT_PUBLIC_SITE_URL ||
+  (process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : 'https://casebuddy-kappa.vercel.app');
 
 /**
- * True for in-app clicks (Next fetches /_next/data/... JSON), false for a full page load.
- * In-app clicks skip the database reads so pages switch instantly: signed-in users load the case
- * in the browser anyway, and link previews only matter on full loads.
+ * Public pages are pre-rendered and cached by Vercel, then refreshed in the background at most this
+ * often (seconds). Clicks inside the app then load a cached copy instead of waiting on the database.
  */
-export function isClientNavigation(ctx: GetServerSidePropsContext): boolean {
-  return ctx.req.headers['x-nextjs-data'] === '1' || (ctx.req.url ?? '').startsWith('/_next/data/');
-}
-
-/** Same content for every visitor, so the CDN can cache it briefly. */
-export function cachePublicPage(ctx: GetServerSidePropsContext) {
-  ctx.res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
-}
+export const PUBLIC_PAGE_REVALIDATE = 60;
 
 export function caseOgImage(origin: string, c: PublicCase): string {
   const params = new URLSearchParams({
