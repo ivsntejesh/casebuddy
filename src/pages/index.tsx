@@ -2,26 +2,34 @@ import type { GetServerSideProps } from 'next';
 import HomePage from '../components/HomePage';
 import LandingPage from '../components/LandingPage';
 import { useAuth } from '../hooks/useAuth';
+import { usePublicCase } from '../hooks/usePublicCase';
 import {
   PageMeta,
   PublicCase,
   cachePublicPage,
   getTodaysPublicCase,
+  isClientNavigation,
   siteOrigin,
 } from '../lib/server/publicCases';
 
 interface HomeProps {
   todaysCase: PublicCase | null;
-  meta: PageMeta;
+  /** In-app click: the server skipped loading today's case, so visitors fetch it in the browser. */
+  deferred?: boolean;
+  meta?: PageMeta;
 }
 
 // Signed in: the app's home page. Signed out: the landing page, with today's case to try.
-export default function Home({ todaysCase }: HomeProps) {
+export default function Home({ todaysCase, deferred = false }: HomeProps) {
   const { user } = useAuth();
-  return user ? <HomePage /> : <LandingPage todaysCase={todaysCase} />;
+  const visitor = usePublicCase(todaysCase, deferred, 'today=1', !user);
+  if (user) return <HomePage />;
+  return <LandingPage todaysCase={visitor.publicCase} loadingCase={visitor.loading} />;
 }
 
 export const getServerSideProps: GetServerSideProps<HomeProps> = async (ctx) => {
+  if (isClientNavigation(ctx)) return { props: { todaysCase: null, deferred: true } };
+
   cachePublicPage(ctx);
   const origin = siteOrigin(ctx);
   let todaysCase: PublicCase | null = null;
