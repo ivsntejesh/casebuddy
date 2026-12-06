@@ -473,6 +473,11 @@ export default function CaseWorkspace({ question, badge, onSolvedChange, publicI
 
               {/* 1. Your solution */}
               <div role="tabpanel" hidden={tab !== 'solution'} className="p-6">
+                {pendingNotice && (
+                  <p className="mb-4 flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                    <Info className="h-4 w-4 flex-shrink-0" /> {pendingNotice}
+                  </p>
+                )}
                 {!userAnswer ? (
                   <>
                     <label htmlFor="solution" className="mb-1 block font-semibold text-gray-900">
@@ -498,12 +503,6 @@ export default function CaseWorkspace({ question, badge, onSolvedChange, publicI
                         {reviewReady ? '✓ Long enough for an AI review' : `AI review needs ${MIN_REVIEW_LENGTH}+ characters`}
                       </span>
                     </div>
-
-                    {pendingNotice && (
-                      <p className="mt-3 flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-                        <Info className="h-4 w-4 flex-shrink-0" /> {pendingNotice}
-                      </p>
-                    )}
 
                     {guest && signInError && (
                       <p className="mt-3 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
